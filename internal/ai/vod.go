@@ -23,8 +23,9 @@ func (l *VODLease) Release() {
 	}
 }
 
-// ReserveVOD and live claim use the same mutex. VOD never changes live counters
-// or ranking. Preemption is a channel close only: no RPC or I/O under pool.mu.
+// ReserveVOD and live claim use the same mutex. VOD never changes live counters;
+// in ranking it only breaks ties between equally loaded targets (V-5).
+// Preemption is a channel close only: no RPC or I/O under pool.mu.
 func (p *Pool) ReserveVOD(mapping map[string]string, freeMiB map[string]int64, minFree int64, limit int, excludedTargets ...string) *VODLease {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -69,6 +70,14 @@ func (p *Pool) ReserveVOD(mapping map[string]string, freeMiB map[string]int64, m
 		return l
 	}
 	return nil
+}
+
+// vodLeasedLocked reports whether target's GPU is running a VOD job. An
+// unmapped target is treated as free; ReserveVOD admits nothing until every
+// target is mapped.
+func (p *Pool) vodLeasedLocked(target string) bool {
+	gpu := p.vodGPUs[target]
+	return gpu != "" && p.vod[gpu] != nil
 }
 func (p *Pool) preemptVODLocked(target string) {
 	if p.vodGPUs[target] == "" {

@@ -540,10 +540,13 @@ func (e *Engine) runJob(ctx context.Context, j Job, lease *ai.VODLease) {
 			continue
 		}
 		// Memory pressure yields existing work as well as preventing new admissions.
+		// The running job's own allocation counts against free memory, so it yields
+		// only below half the admission floor; otherwise it would pause and be
+		// re-admitted in a loop (V-6).
 		call, c := context.WithTimeout(ctx, 2*time.Second)
 		free, memErr := e.availableMemory(call)
 		c()
-		if memErr != nil || free[lease.GPU] < e.Service.Config.MinFreeMiB {
+		if memErr != nil || free[lease.GPU] < e.Service.Config.MinFreeMiB/2 {
 			yield = true
 		}
 		call, c = context.WithTimeout(ctx, 3*time.Second)

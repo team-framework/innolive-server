@@ -186,12 +186,22 @@ func (p *Pool) Acquire(faceSwap bool) (*Client, func()) {
 		if skipUnready && p.unready[address] {
 			continue
 		}
-		if best < 0 || p.active[index] < p.active[best] {
+		if best < 0 || p.lessLoadedLocked(index, best) {
 			best = index
 		}
 	}
 	p.next = (best + 1) % len(p.clients)
 	return p.claimLocked(best)
+}
+
+// lessLoadedLocked는 index가 best보다 라이브를 받기에 나은지다. 활성 스트림 수가
+// 먼저이고, 같으면 VOD를 돌리는 GPU가 아닌 대상을 고른다. 다른 대상이 모두 더
+// 바쁠 때만 VOD를 멈추고 그 GPU를 쓴다(V-5). p.mu를 쥔 채 불린다.
+func (p *Pool) lessLoadedLocked(index, best int) bool {
+	if p.active[index] != p.active[best] {
+		return p.active[index] < p.active[best]
+	}
+	return !p.vodLeasedLocked(p.clients[index].Address()) && p.vodLeasedLocked(p.clients[best].Address())
 }
 
 // AcquireMoveTarget은 except에 배정된 faceSwap 모드 세션을 옮길 대상을 골라 배정한다
@@ -214,7 +224,7 @@ func (p *Pool) AcquireMoveTarget(faceSwap bool, except, prefer string) (client *
 			best = index
 			break
 		}
-		if best < 0 || p.active[index] < p.active[best] {
+		if best < 0 || p.lessLoadedLocked(index, best) {
 			best = index
 		}
 	}

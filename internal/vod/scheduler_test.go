@@ -133,6 +133,9 @@ func TestSchedulerLivePreemptionCheckpointResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.starts) == 1 })
+	// VOD가 없는 GPU의 대상(c:1)이 비어 있으면 라이브는 그쪽으로 간다(V-5). 라이브가
+	// VOD GPU를 써야 하는 경우를 만든다.
+	e.Pool.SetTargetReady("c:1", false)
 	done := make(chan func(), 1)
 	go func() { _, release := e.Pool.Acquire(false); done <- release }()
 	var release func()
@@ -697,4 +700,40 @@ func TestProcessingJobRecoversAfterFailedStatusSave(t *testing.T) {
 	if got := currentJob(t, s, j); got.Status == "processing" {
 		t.Fatalf("job stayed processing after its runner exited: target %q", got.WorkerTarget)
 	}
+}
+
+type adjustableMemory struct {
+	mu   sync.Mutex
+	free int64
+}
+
+func (m *adjustableMemory) set(free int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.free = free
+}
+func (m *adjustableMemory) FreeMiB(context.Context) (map[string]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return map[string]int64{"GPU-0": m.free, "GPU-1": m.free}, nil
+}
+
+func TestRunningVODYieldsOnlyBelowLowerMemoryThreshold(t *testing.T) {
+	s, e, _, ctx := setupEngine(t)
+	memory := &adjustableMemory{free: 8192}
+	e.Memory = memory
+	j := createJob(t, s, "queued")
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return currentJob(t, s, j).Status == "processing" })
+
+	// VOD 자신이 메모리를 써서 진입 기준(4096) 아래로 내려가도 양보 기준 위면 계속 돈다.
+	memory.set(s.Config.MinFreeMiB - 1)
+	time.Sleep(1500 * time.Millisecond)
+	if got := currentJob(t, s, j); got.Status != "processing" {
+		t.Fatalf("VOD yielded at %d MiB free, between the yield and admission thresholds: status %s", s.Config.MinFreeMiB-1, got.Status)
+	}
+	memory.set(s.Config.MinFreeMiB/2 - 1)
+	eventually(t, func() bool { return currentJob(t, s, j).Status == "paused" })
 }

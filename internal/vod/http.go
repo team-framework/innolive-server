@@ -102,14 +102,22 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	stopAbort := context.AfterFunc(r.Context(), func() { _ = rc.SetReadDeadline(time.Now()) })
 	defer stopAbort()
 	maxBytes := s.Config.MaxUploadBytes
+	maxRequest := maxBytes + multipartAllowance
 	tooLarge := func() {
-		fail(w, 413, "upload_too_large", map[string]any{"max_upload_bytes": maxBytes, "max_request_bytes": maxBytes + 1048576})
+		fail(w, 413, "upload_too_large", map[string]any{"max_upload_bytes": maxBytes, "max_request_bytes": maxRequest})
 	}
-	if r.ContentLength > maxBytes+1048576 {
+	rejectRead := func(e error) {
+		if isUploadTooLarge(e) {
+			tooLarge()
+		} else {
+			fail(w, 400, "bad_request")
+		}
+	}
+	if r.ContentLength > maxRequest {
 		tooLarge()
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+1048576)
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequest)
 	reader, e := r.MultipartReader()
 	if e != nil {
 		fail(w, 400, "bad_request")
@@ -117,12 +125,7 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	part, e := reader.NextPart()
 	if e != nil {
-		var capErr *http.MaxBytesError
-		if errors.As(e, &capErr) {
-			tooLarge()
-		} else {
-			fail(w, 400, "bad_request")
-		}
+		rejectRead(e)
 		return
 	}
 	// Read the raw parameter: Part.FileName applies OS-specific path cleaning
@@ -174,8 +177,7 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		syncErr = f.Sync()
 	}
 	closeErr := f.Close()
-	var capErr *http.MaxBytesError
-	if errors.Is(e, errUploadTooLarge) || errors.As(e, &capErr) {
+	if isUploadTooLarge(e) {
 		tooLarge()
 		return
 	}
@@ -196,20 +198,12 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, e = reader.NextPart(); e != io.EOF {
-		if errors.As(e, &capErr) {
-			tooLarge()
-		} else {
-			fail(w, 400, "bad_request")
-		}
+		rejectRead(e)
 		return
 	}
 	// Multipart epilogues count toward the request bound as well.
 	if _, e = io.Copy(io.Discard, r.Body); e != nil {
-		if errors.As(e, &capErr) {
-			tooLarge()
-		} else {
-			fail(w, 400, "bad_request")
-		}
+		rejectRead(e)
 		return
 	}
 	media, e := s.Probe.Probe(ctx, path)
@@ -472,6 +466,10 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// multipartAllowance bounds the multipart framing (boundaries, part headers,
+// preamble and epilogue) a request may carry beyond the file bytes.
+const multipartAllowance = mib
+
 // Read at most one extra byte to detect overflow, without writing it or draining
 // the remainder. Multipart parsing may buffer a bounded amount ahead of us.
 var errUploadTooLarge = errors.New("upload too large")
@@ -490,4 +488,9 @@ func copyUpload(dst io.Writer, src io.Reader, limit int64) (int64, error) {
 		err = nil
 	}
 	return n, err
+}
+
+func isUploadTooLarge(err error) bool {
+	var capErr *http.MaxBytesError
+	return errors.Is(err, errUploadTooLarge) || errors.As(err, &capErr)
 }

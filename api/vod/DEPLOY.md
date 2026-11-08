@@ -19,7 +19,7 @@
 | `VOD_RESULT_RETENTION_SEC` | `604800`초 = 7일 | `internal/config/vod.go:35-37,68-75`, `internal/vod/service.go:133-138`. 성공 완료 시 결과 만료 시각 확정 |
 | `VOD_ORIGINAL_RETENTION_SEC` | `86400`초 = 24시간, 허용 범위 0..86400 | `internal/config/vod.go:36,68-75,119`, `internal/vod/service.go:121-138`. 종료 후 파기 상한이며 보장 보관 시간이 아님. 종료 확인 후 원본·work·partial을 먼저 정리: `internal/vod/sweeper.go:14-16,43-69` |
 | `VOD_SWEEP_INTERVAL` | `1m` | 기본 1분, Go duration 형식, `0 < 값 <= 1h`: `internal/config/vod.go:37,77-87,119`. 다음 기한이 더 가까우면 대기를 단축하고 삭제 시 깨움: `internal/vod/sweeper.go:124-158`, `internal/vod/http.go:340-343` |
-| `VOD_MIN_FREE_MIB` | `4096` MiB | GPU 여유 메모리 기준이며 디스크 여유 공간 기준이 아님: `internal/config/vod.go:36,56`, `internal/vod/worker.go:120-137`, `internal/ai/vod.go:43-46`. 실제 GPU 여유량·조정값은 **운영에서 확인 필요** |
+| `VOD_MIN_FREE_MIB` | `4096` MiB | GPU 여유 메모리 기준이며 디스크 여유 공간 기준이 아님. 새 작업은 이 값 이상일 때 시작하고, 실행 중인 작업은 자기 메모리 사용으로 인한 반복 양보를 막기 위해 이 값의 절반 아래로 내려가야 양보한다: `internal/config/vod.go:36,56`, `internal/vod/worker.go:120-137`, `internal/ai/vod.go:43-46`. 실제 GPU 여유량·조정값은 **운영에서 확인 필요** |
 | `VOD_MAX_CONCURRENCY` | `1` | 양의 정수, 전체 VOD lease 수 제한과 GPU당 1개 제한: `internal/config/vod.go:36,89-93,119`, `internal/ai/vod.go:36-45`. 증설 시 실제 용량은 **운영에서 확인 필요** |
 | `VOD_UPLOAD_TIMEOUT` | `30m` | Go duration 형식, 양수: `internal/config/vod.go:37,77-87,119`. 요청 context와 업로드 read deadline에 적용: `internal/vod/http.go:90-94` |
 | `VOD_MAX_ACTIVE_JOBS_PER_USER` | `3` | 양의 정수, 사용자별 끝나지 않은 작업 상한. 도달하면 429 `too_many_jobs`: `internal/config/vod.go`, `internal/vod/upload_limits.go` |

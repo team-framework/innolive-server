@@ -240,6 +240,52 @@ func TestUploadLimitsAndValidation(t *testing.T) {
 		})
 	}
 }
+func TestUploadRequestCapOverflowAnswersTooLarge(t *testing.T) {
+	const maxUpload = 32
+	const maxRequest = maxUpload + 1<<20
+	padding := strings.Repeat("x\r\n", 1<<20)
+	cases := []struct {
+		name             string
+		fileBytes        int
+		preamble, suffix string
+		contentLength    int64
+	}{
+		{"declared_length", 10, "", "", maxRequest + 1},
+		{"file_bytes", maxUpload + 1, "", "", -1},
+		{"preamble", 10, padding, "", -1},
+		{"epilogue", 10, "", padding, -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t)
+			s.Config.MaxUploadBytes = maxUpload
+			s.Probe = fakeProbe{60, nil}
+			form, ct := uploadBody(t, tc.fileBytes, 1)
+			body := strings.NewReader(tc.preamble + form.String() + tc.suffix)
+			r := httptest.NewRequest("POST", "/vod/jobs", body)
+			r.ContentLength = tc.contentLength
+			r.Header.Set("Content-Type", ct)
+			r.Header.Set("Authorization", "Bearer "+token(t, uuid.New()))
+			w := httptest.NewRecorder()
+			handler(s).ServeHTTP(w, r)
+			var got struct {
+				Error struct {
+					Code    string           `json:"code"`
+					Details map[string]int64 `json:"details"`
+				} `json:"error"`
+			}
+			if e := json.Unmarshal(w.Body.Bytes(), &got); e != nil || w.Code != 413 || got.Error.Code != "upload_too_large" {
+				t.Fatalf("%d: %s", w.Code, w.Body.String())
+			}
+			if got.Error.Details["max_upload_bytes"] != maxUpload || got.Error.Details["max_request_bytes"] != maxRequest {
+				t.Fatal(w.Body.String())
+			}
+			if jobs, e := s.store.Load().All(context.Background()); e != nil || len(jobs) != 0 {
+				t.Fatal("rejected upload persisted a job", e)
+			}
+		})
+	}
+}
 func TestAPIDeletePreventsLateWorkerResurrection(t *testing.T) {
 	s := testService(t)
 	j := createJob(t, s, "processing")

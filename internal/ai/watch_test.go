@@ -124,7 +124,7 @@ func TestStreamDoesNotReportCanceledSession(t *testing.T) {
 // 점검을 부른다.
 func TestPreflightDoesNotReportSuspect(t *testing.T) {
 	client, suspects := watchedTestClient(t, unavailableAIServer{})
-	if err := client.Preflight(context.Background(), "jpeg", 0); err == nil {
+	if err := client.Preflight(context.Background(), "jpeg", 0, false); err == nil {
 		t.Fatal("Preflight() error = nil, want worker failure")
 	}
 	if suspects.Load() != 0 {
@@ -159,7 +159,7 @@ func TestStreamRecordsServedFramesOnly(t *testing.T) {
 // 점검 프레임은 "막 처리함"으로 세지 않는다.
 func TestPreflightDoesNotRecordServedFrame(t *testing.T) {
 	client, _ := watchedTestClient(t, echoAIServer{})
-	if err := client.Preflight(context.Background(), "jpeg", 0); err != nil {
+	if err := client.Preflight(context.Background(), "jpeg", 0, false); err != nil {
 		t.Fatalf("Preflight() error = %v", err)
 	}
 	if client.servedFrameWithin(time.Minute) {

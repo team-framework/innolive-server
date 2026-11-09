@@ -44,6 +44,8 @@ func probeDimension(pinLongEdge int) int {
 // 실패로 바뀐다. 겸해서 실제 모델의 첫 추론 JIT 비용을 미리 치르는 warmup 호출
 // 역할도 한다. target별 deadline은 timeout에서 가져오며, 첫 추론 warmup을 흡수할 수
 // 있도록 정상 상태의 AI_GRPC_TIMEOUT과 의도적으로 분리했다.
+// 합성 전용 워커는 합성 모드로 확인한다. 합성은 블러와 다른 경로로 처리되어
+// 블러 프로브만으로는 합성 경로가 막힌 워커를 걸러내지 못한다(P1-28).
 //
 // 워커는 서로 독립이라 함께 확인한다. 하나씩 기다리면 워커 수만큼 기동과 배포
 // 헬스 대기가 길어진다(P1-27). 오류는 target 순서대로 모은다.
@@ -57,7 +59,7 @@ func (p *Pool) Preflight(ctx context.Context, wireFormat string, timeout time.Du
 			defer wg.Done()
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			if err := client.Preflight(callCtx, wireFormat, pinLongEdge); err != nil {
+			if err := client.Preflight(callCtx, wireFormat, pinLongEdge, p.ServesFaceSwap(client.Address())); err != nil {
 				results[index] = fmt.Errorf("%s: %w", client.Address(), err)
 			}
 		}()
@@ -76,8 +78,10 @@ func (p *Pool) Preflight(ctx context.Context, wireFormat string, timeout time.Du
 }
 
 // Preflight는 이 worker를 상대로 합성 ProcessVideo 왕복을 한 번 수행한다.
-// deadline은 호출자가 ctx로 정한다.
-func (c *Client) Preflight(ctx context.Context, wireFormat string, pinLongEdge int) error {
+// deadline은 호출자가 ctx로 정한다. faceSwap이면 얼굴 합성 모드로 보낸다 —
+// 합성 전용 워커만 그렇게 확인한다. 블러 워커에 보내면 합성 모델을 CPU로
+// 지연 로드한다.
+func (c *Client) Preflight(ctx context.Context, wireFormat string, pinLongEdge int, faceSwap bool) error {
 	// 프로브의 실패는 프로브가 직접 판정한다. 고장 신호로 다시 알리지 않는다.
 	ctx = withProbe(ctx)
 	dim := probeDimension(pinLongEdge)
@@ -85,6 +89,9 @@ func (c *Client) Preflight(ctx context.Context, wireFormat string, pinLongEdge i
 	request := &aiv1.VideoChunk{
 		Timestamp: timestamp,
 		SessionId: "preflight",
+	}
+	if faceSwap {
+		request.AnonymizationMode = aiv1.FaceAnonymizationMode_FACE_ANONYMIZATION_MODE_FACE_SWAP
 	}
 	switch wireFormat {
 	case "raw":

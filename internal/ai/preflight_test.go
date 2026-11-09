@@ -64,7 +64,7 @@ func TestPreflightPassesAgainstSuccessServer(t *testing.T) {
 	client := preflightClient(t, echoAIServer{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := client.Preflight(ctx, "jpeg", 0); err != nil {
+	if err := client.Preflight(ctx, "jpeg", 0, false); err != nil {
 		t.Fatalf("Preflight(jpeg) error = %v, want nil", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestPreflightPassesRawWireFormat(t *testing.T) {
 	client := preflightClient(t, server)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := client.Preflight(ctx, "raw", 0); err != nil {
+	if err := client.Preflight(ctx, "raw", 0, false); err != nil {
 		t.Fatalf("Preflight(raw) error = %v, want nil", err)
 	}
 	if server.pixFmt != "yuv420p" {
@@ -120,7 +120,7 @@ func TestPreflightFailsOnNonSuccessStatus(t *testing.T) {
 	client := preflightClient(t, badStatusServer{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := client.Preflight(ctx, "jpeg", 0)
+	err := client.Preflight(ctx, "jpeg", 0, false)
 	if err == nil {
 		t.Fatal("Preflight() error = nil, want a non-success status failure")
 	}

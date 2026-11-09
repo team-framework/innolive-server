@@ -215,3 +215,43 @@ func restoreReferenceStore(application *Server, storePath string) {
 	application.references.path = storePath
 	application.references.mu.Unlock()
 }
+
+// 워커가 사진을 거절하면 계약의 400 코드로, 워커가 등록할 수 없으면 502로 알린다.
+func TestUploadMapsWorkerRejectionToContractCode(t *testing.T) {
+	cases := []struct {
+		content    string
+		wantStatus int
+		wantCode   string
+	}{
+		{content: "REJECT", wantStatus: http.StatusBadRequest, wantCode: "face_not_detected"},
+		{content: "TWO_FACES", wantStatus: http.StatusBadRequest, wantCode: "face_not_detected"},
+		{content: "SMALL_FACE", wantStatus: http.StatusBadRequest, wantCode: "reference_rejected"},
+		{content: "ALIGN_FAIL", wantStatus: http.StatusBadRequest, wantCode: "reference_rejected"},
+		{content: "ADAFACE_DOWN", wantStatus: http.StatusBadGateway, wantCode: "ai_unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.content, func(t *testing.T) {
+			httpServer, workers, _ := newReferenceFaceTestServer(t, 2)
+
+			response := postReferenceFaces(t, httpServer.URL, []referenceUploadPart{
+				{field: "images", filename: "face.jpg", contentType: "image/jpeg", content: tc.content},
+			})
+			defer response.Body.Close()
+			var payload struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			data, _ := io.ReadAll(response.Body)
+			_ = json.Unmarshal(data, &payload)
+			if response.StatusCode != tc.wantStatus || payload.Error.Code != tc.wantCode {
+				t.Fatalf("status = %d, body = %s; want %d %s", response.StatusCode, data, tc.wantStatus, tc.wantCode)
+			}
+			for index, worker := range workers {
+				if entries := worker.snapshot(); len(entries) != 0 {
+					t.Fatalf("worker %d entries = %v, want none after a failed upload", index, entries)
+				}
+			}
+		})
+	}
+}

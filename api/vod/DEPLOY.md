@@ -76,6 +76,8 @@ Go timeout 의미는 [net/http Server](https://pkg.go.dev/net/http#Server) 기�
 
 **30분 전송 완료를 무조건 보장하지는 않는다.** 현재 30분 context는 본문 수신 후 ffprobe와 DB 저장까지 포함한다(`internal/vod/http.go:200-226`, `internal/vod/service.go:32-34`). 30분 경계에 도착하면 deadline 초과로 수신 또는 저장이 실패할 수 있다. 본문 전송만 최대 30분이 필요한 운영에서는 `VOD_UPLOAD_TIMEOUT`에 후처리 여유를 포함한 값(예: `35m`)을 명시하고 실제 ffprobe·DB 지연으로 조정한다. 클라이언트·프록시의 끊김, 배포 중 재시작까지 막는 보장은 아니며, 실제 2 GiB·30분 전송 실험은 수행하지 않았다.
 
+**배포 중 전송:** 서버는 진행 중인 VOD 업로드·결과 다운로드 수를 `innolive_vod_transfers_active`로 내보낸다. 배포 스크립트는 Caddy를 새 슬롯으로 돌린 뒤 옛 슬롯의 방송 세션과 이 값이 모두 0이 될 때까지 기존 드레인 상한(30초 × 20 = 10분) 안에서 기다린다(`deploy/apply-release.sh`). 그 안에 끝나지 않은 전송은 옛 슬롯 정지 때 끊긴다. 다운로드는 `Range`로 이어 받을 수 있고, 업로드는 재개가 없어 다시 보내야 한다. `deploy/` 변경은 이미지 배포로 반영되지 않으므로 운영 서버의 `apply-release.sh`를 수동으로 바꿔야 한다.
+
 PM 운영 확인: Caddy 사용, `request_body max_size` 미설정(무제한), CDN 없음. 레포 검색에서 전체 운영 Caddyfile은 없고 `deploy/oauth/innolive-oauth.caddy:1-27`의 OAuth 정적 handler 조각만 확인했다(수정 없음). 실제 운영 Caddyfile은 `deploy.env`의 `CADDYFILE`로 지정하고 배포 중 기존 파일의 reverse_proxy 포트만 치환한다(`deploy/apply-release.sh:26-30,82-93`).
 
 [Caddy reverse_proxy 공식 문서](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming) 기준 HTTP 요청 본문은 `request_buffers` 미설정 시 전체 버퍼링 없이 스트리밍 전달한다. `request_buffers`를 지정하면 해당 크기까지 먼저 읽고 upstream에 전송한다. 기본 응답의 부분 버퍼링·`flush_interval`과 요청 본문 버퍼링은 구분한다. [HTTP transport 기본값](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#the-http-transport)은 `dial_timeout=3s`, `response_header_timeout`, `read_timeout`, `write_timeout`은 제한 없음이다. dial timeout은 upstream 연결 시간으로 전체 업로드 시간이 아니다.

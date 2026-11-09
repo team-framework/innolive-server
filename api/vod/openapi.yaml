@@ -74,7 +74,7 @@ info:
 
     | 현재 | 다음 | 조건 |
     | --- | --- | --- |
-    | uploaded | queued, failed, cancelled | 큐 등록 성공 또는 복구 불가 오류 |
+    | uploaded | queued, cancelled | 큐 등록 성공(일시적 큐 장애는 uploaded에서 재시도) 또는 DELETE |
     | queued | processing, failed, cancelled | 라이브가 쓰지 않는 워커/GPU 확보 또는 복구 불가 오류 |
     | processing | paused, done, failed, cancelled | 라이브 양보/지연 가드/일시적 워커 장애, 결과 저장 완료, 복구 불가 오류 |
     | paused | queued, failed, cancelled | 재개 가능하여 기존 순번으로 복귀 또는 복구 불가 오류 |
@@ -160,10 +160,13 @@ info:
     GET result는 인증 후 파일 바이트를 직접 반환한다. URL JSON이나 외부 저장소로의
     리다이렉트는 없다. Content-Disposition은 attachment이고 다운로드 이름은 서버가
     생성한 ASCII `vod-{job_id}.mp4`이다. 원본 파일명을 헤더에 사용하지 않는다.
-    Content-Length는 실제 결과 바이트 수, Content-Type은 video/mp4,
-    X-Content-Type-Options는 nosniff, Accept-Ranges는 none이다.
-    이번 계약에는 부분 다운로드가 없으며 Range 헤더를 보내도 전체 파일의 200을 반환한다.
-    스트림 시작 이후 저장소 오류가 나면 연결을 중단하며 JSON 오류를 파일 뒤에 쓰지 않는다.
+    Content-Length는 응답 본문 바이트 수, Content-Type은 video/mp4,
+    X-Content-Type-Options는 nosniff, Accept-Ranges는 bytes이다.
+    끊긴 다운로드는 `Range: bytes=N-`로 이어 받는다. 응답은 206과 Content-Range이며, 범위가
+    파일 밖이면 416이다. ETag는 작업 ID이고 If-Range가 다르면 전체 파일의 200을 반환한다.
+    스트림 시작 이후 저장소 오류·삭제·만료가 생기면 연결을 중단하며 JSON 오류를 파일 뒤에 쓰지 않는다.
+    배포 때 옛 서버 슬롯은 진행 중인 업로드·다운로드를 최대 10분 기다린 뒤 멈춘다.
+    재개 업로드는 없으므로 그 안에 끝나지 않은 업로드는 다시 보내야 한다.
 
     랜딩 웹의 Origin은 기존 허용 목록에 등록해야 한다. 기존 OPTIONS/CORS 처리를 재사용하고
     Authorization, Content-Type, X-Request-ID 요청 헤더를 허용한다. 브라우저가 읽을 수
@@ -423,6 +426,10 @@ paths:
         '200':
           description: 전체 결과 MP4 바이너리 스트림
           headers:
+            ETag:
+              description: 작업 ID. If-Range 검증자.
+              schema:
+                type: string
             Content-Disposition:
               description: 서버 생성 ASCII 파일명, 원본 파일명 미사용.
               schema:
@@ -437,7 +444,7 @@ paths:
             Accept-Ranges:
               schema:
                 type: string
-                enum: [none]
+                enum: [bytes]
             X-Content-Type-Options:
               schema:
                 type: string
@@ -451,6 +458,20 @@ paths:
               schema:
                 type: string
                 format: binary
+        '206':
+          description: Range 요청의 결과 MP4 일부. Content-Range로 위치를 알린다.
+          headers:
+            Content-Range:
+              schema:
+                type: string
+                example: bytes 1048576-2097151/52428800
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        '416':
+          description: 파일 밖의 Range. 본문은 JSON 오류가 아닌 text/plain이며 Content-Range는 `bytes */<크기>`이다.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':

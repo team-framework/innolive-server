@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,6 +33,8 @@ import (
 type rolloutWorker struct {
 	aiv1.UnimplementedAiProcessorServer
 	model string
+	// swapFails면 합성 모드 프레임에만 실패를 보고한다.
+	swapFails bool
 
 	mu       sync.Mutex
 	sessions map[string][]*aiv1.WhitelistEmbedding
@@ -43,7 +46,11 @@ func (w *rolloutWorker) ProcessVideo(stream grpc.BidiStreamingServer[aiv1.VideoC
 		if err != nil {
 			return nil
 		}
-		if err := stream.Send(&aiv1.ProcessedVideoChunk{Data: []byte("frame"), Timestamp: request.GetTimestamp(), StatusMessage: "success"}); err != nil {
+		response := &aiv1.ProcessedVideoChunk{Data: []byte("frame"), Timestamp: request.GetTimestamp(), StatusMessage: "success"}
+		if w.swapFails && request.GetAnonymizationMode() == aiv1.FaceAnonymizationMode_FACE_ANONYMIZATION_MODE_FACE_SWAP {
+			response = &aiv1.ProcessedVideoChunk{Timestamp: request.GetTimestamp(), ErrorCode: "MOSAIC_FAILED"}
+		}
+		if err := stream.Send(response); err != nil {
 			return err
 		}
 	}
@@ -251,6 +258,32 @@ func TestReplaceAIWorkerRollsBackOnEmbeddingModelMismatch(t *testing.T) {
 	}
 	if ids := application.references.snapshot()["client-1"][0].EntryIDs; ids[newAddr] != "" {
 		t.Fatalf("reference record kept the aborted worker: %v", ids)
+	}
+}
+
+// 합성 워커를 바꿀 때 새 워커는 합성 모드로 프로브한다(P1-28). 합성 경로가 막힌
+// 워커를 열면 합성 세션이 그 워커로 옮겨 가 블러로 떨어진다.
+func TestReplaceFaceSwapAIWorkerProbesNewWorkerInFaceSwapMode(t *testing.T) {
+	_, blurAddr := startRolloutWorker(t, "ir18:a", nil)
+	_, oldAddr := startRolloutWorker(t, "ir18:a", nil)
+	broken, newAddr := startRolloutWorker(t, "ir18:a", nil)
+	broken.swapFails = true
+	_, pool, control := newAIWorkerTestApplication(t, blurAddr, oldAddr)
+	if err := pool.SetFaceSwapTargets([]string{oldAddr}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := postReplace(t, control, testAIControlToken, oldAddr, newAddr)
+	if code != http.StatusBadGateway || !strings.Contains(fmt.Sprint(body["error"]), "preflight") {
+		t.Fatalf("replace = %d %v, want 502 preflight failure", code, body)
+	}
+	for _, target := range pool.Targets() {
+		if target.Address == newAddr {
+			t.Fatalf("pool kept the worker whose face swap probe failed: %+v", pool.Targets())
+		}
+		if target.Address == oldAddr && target.Draining {
+			t.Fatalf("old face swap worker = %+v, want still open", target)
+		}
 	}
 }
 

@@ -24,6 +24,9 @@ func (s *Server) configureVOD() {
 		return
 	}
 	service := vod.New(s.cfg.VOD, nil, s.logger)
+	if s.metrics != nil {
+		service.TrackTransfer = s.metrics.AddVODTransfers
+	}
 	s.vod = &vodRuntime{service: service}
 	service.Register(s.mux, func(h http.Handler) http.Handler { return s.requireUser(s.withCancellableUserOperation(h)) })
 }

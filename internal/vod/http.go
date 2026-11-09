@@ -92,6 +92,8 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	s.transfer(1)
+	defer s.transfer(-1)
 	ctx, cancel := context.WithTimeout(r.Context(), s.Config.UploadTimeout)
 	defer cancel()
 	rc := http.NewResponseController(w)

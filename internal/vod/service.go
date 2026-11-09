@@ -97,6 +97,9 @@ type Service struct {
 	uploadMu  sync.Mutex
 	uploads   map[uuid.UUID]int
 	uploading int
+	// TrackTransfer는 진행 중인 업로드·다운로드 수가 바뀔 때 불린다(V-9). 배포
+	// 드레인이 이 값을 보고 옛 슬롯을 남겨 둔다. nil이면 세지 않는다.
+	TrackTransfer func(delta int64)
 }
 
 func New(c config.VODConfig, db *Store, logger *slog.Logger) *Service {
@@ -113,6 +116,12 @@ func New(c config.VODConfig, db *Store, logger *slog.Logger) *Service {
 	return s
 }
 func (s *Service) SetStore(db *Store) { s.store.Store(db) }
+
+func (s *Service) transfer(delta int64) {
+	if s.TrackTransfer != nil {
+		s.TrackTransfer(delta)
+	}
+}
 func (s *Service) Path(j Job, kind string) string {
 	base := filepath.Join(s.Config.Root, j.ID.String())
 	switch kind {

@@ -244,7 +244,7 @@ func userHasEmailAccount(tx *gorm.DB, userID uuid.UUID) (bool, error) {
 // mergeUser는 이메일 계정이 없는 from 사용자를 into로 합치고 from을 지운다(#380 결정 a).
 //   - OAuth 신원: 모두 into로 옮긴다. 애플이 양쪽에 있거나 구글이 상한을 넘으면 병합 전체를 거절한다
 //   - 송출 계정: into에 없는 플랫폼만 옮기고, 겹치면 into 것을 남긴다
-//   - 사용 기록(usage_sessions): into로 옮긴다
+//   - 사용 기록(usage_sessions)·결제·VOD 작업: into로 옮긴다
 //   - 플랜: 둘 중 높은 것
 //
 // from의 refresh 세션은 사용자 행 삭제와 함께 cascade로 지워진다.
@@ -300,6 +300,15 @@ func mergeUser(tx *gorm.DB, from, into uuid.UUID, now time.Time) error {
 			if err := tx.Exec("UPDATE "+table+" SET user_id = ? WHERE user_id = ?", into, from).Error; err != nil {
 				return fmt.Errorf("move %s: %w", table, err)
 			}
+		}
+	}
+
+	// vod_jobs는 users 외래 키가 없어 남기면 사라진 사용자 소유로 고아가 된다.
+	// vod.Store.Save가 version 조건으로 모든 열을 덮어쓰므로 version을 올려, 병합 전
+	// 행을 쥔 스케줄러가 예전 소유자를 되살리지 못하게 한다.
+	if tx.Migrator().HasTable("vod_jobs") {
+		if err := tx.Exec("UPDATE vod_jobs SET user_id = ?, version = version + 1 WHERE user_id = ?", into, from).Error; err != nil {
+			return fmt.Errorf("move vod jobs: %w", err)
 		}
 	}
 

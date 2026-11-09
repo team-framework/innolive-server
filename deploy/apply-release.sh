@@ -35,7 +35,7 @@ SERVER_ENV="/etc/innolive/server.env"
 LOG_DIR="/opt/innolive/deploy/logs"
 DETAIL_LOG="${LOG_DIR}/deploy-$(date +%Y%m%d-%H%M%S)-${TAG:0:7}.log"
 CADDY_CONTAINER="${CADDY_CONTAINER:-innolive-caddy}"
-# 옛 슬롯에 남은(이관하지 않는) 세션을 기다리는 시간. 30초 x 20 = 10분.
+# 옛 슬롯에 남은(이관하지 않는) 세션과 진행 중인 VOD 전송을 기다리는 시간. 30초 x 20 = 10분.
 DRAIN_CHECKS=20
 
 mkdir -p "${LOG_DIR}"
@@ -62,13 +62,19 @@ health_ok() {
   curl -fsS -o /dev/null --max-time 3 "http://localhost:$(http_port "$1")/health" 2>>"${DETAIL_LOG}"
 }
 
-active_sessions() {
-  # 서버가 내려가 있으면(metrics 응답 없음) 0으로 취급한다.
+# metric_value <slot> <name> — 슬롯의 게이지 값. 서버가 내려가 있거나(metrics 응답 없음)
+# 지표가 없는 옛 버전이면 0으로 취급한다.
+metric_value() {
   local out
   out="$(curl -fsS --max-time 3 "http://localhost:$(http_port "$1")/metrics" 2>>"${DETAIL_LOG}")" || { echo 0; return 0; }
   printf '%s\n' "${out}" \
-    | awk '/^innolive_active_sessions /{print int($2); found=1} END{if(!found) print 0}'
+    | awk -v name="$2" '$1 == name {print int($2); found=1} END{if(!found) print 0}'
 }
+
+active_sessions() { metric_value "$1" innolive_active_sessions; }
+
+# 진행 중인 VOD 업로드·결과 다운로드 수(V-9). 새 요청은 Caddy 전환 뒤 새 슬롯으로 간다.
+active_transfers() { metric_value "$1" innolive_vod_transfers_active; }
 
 control_post() {
   # control_post <slot> <path> <json> — 응답 본문은 상세 로그에만 남기고 HTTP 코드를 출력한다
@@ -186,9 +192,10 @@ systemctl disable --quiet "innolive-server@${ACTIVE}"
 if [[ "${FORCE}" != "--force" ]]; then
   for _ in $(seq 1 "${DRAIN_CHECKS}"); do
     remaining="$(active_sessions "${ACTIVE}")"
-    [[ "${remaining}" == "0" ]] && break
-    echo "GATE: waiting (${remaining} sessions)"
-    detail "drain wait sessions=${remaining}"
+    transfers="$(active_transfers "${ACTIVE}")"
+    [[ "${remaining}" == "0" && "${transfers}" == "0" ]] && break
+    echo "GATE: waiting (${remaining} sessions, ${transfers} VOD transfers)"
+    detail "drain wait sessions=${remaining} vod_transfers=${transfers}"
     sleep 30
   done
 fi

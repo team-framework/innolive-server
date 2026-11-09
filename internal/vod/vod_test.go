@@ -320,7 +320,7 @@ func TestResultAndExpiryBoundary(t *testing.T) {
 	path := "/vod/jobs/" + j.ID.String() + "/result"
 	now = j.ResultExpiresAt.Add(-time.Nanosecond)
 	w := request(t, h, "GET", path, j.UserID, nil, "")
-	if w.Code != 200 || w.Body.String() != "video" || w.Header().Get("Accept-Ranges") != "none" {
+	if w.Code != 200 || w.Body.String() != "video" || w.Header().Get("Accept-Ranges") != "bytes" {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	now = *j.ResultExpiresAt

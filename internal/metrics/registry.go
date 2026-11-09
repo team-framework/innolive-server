@@ -21,6 +21,7 @@ type histogram struct {
 
 type Registry struct {
 	activeSessions      atomic.Int64
+	vodTransfers        atomic.Int64
 	egressSlotsUsed     atomic.Int64
 	egressSlotsCapacity atomic.Int64
 	youtubeQuotaUsed    atomic.Int64
@@ -116,6 +117,9 @@ func New() *Registry {
 }
 
 func (r *Registry) SetActiveSessions(value int) { r.activeSessions.Store(int64(value)) }
+
+// AddVODTransfers는 진행 중인 VOD 업로드·결과 다운로드 수를 바꾼다(V-9).
+func (r *Registry) AddVODTransfers(delta int64) { r.vodTransfers.Add(delta) }
 
 // SetEgressSlots는 송출 자리 점유·상한이다. 상한 0은 제한 없음을 뜻한다.
 // 포화가 터지기 전에 보이는 유일한 수단이라 사용량과 상한을 같이 낸다.
@@ -356,6 +360,8 @@ func (r *Registry) WritePrometheus(w io.Writer) {
 	writeFloatCounter(w, "innolive_process_tree_cpu_seconds_total", "Total CPU time spent by the server and its FFmpeg child processes.", processTreeCPUSeconds)
 	writeGauge(w, "innolive_process_tree_resident_memory_bytes", "Resident memory used by the server and its active FFmpeg child processes.", int64(processTreeRSSBytes))
 	writeGauge(w, "innolive_active_sessions", "Number of active WebRTC sessions.", r.activeSessions.Load())
+	// 배포 드레인이 방송 세션과 함께 이 값이 0이 되기를 기다린다.
+	writeGauge(w, "innolive_vod_transfers_active", "Number of VOD uploads and result downloads in progress.", r.vodTransfers.Load())
 	// #272부터 자리는 유닛이다(720p 한 곳 1 · FHD 한 곳 2 · 720p 동시 2 · FHD 동시 3).
 	writeGauge(w, "innolive_egress_slots_used", "Egress units currently held by running broadcasts.", r.egressSlotsUsed.Load())
 	writeGauge(w, "innolive_egress_slots_capacity", "Configured egress unit limit (0 means unlimited).", r.egressSlotsCapacity.Load())

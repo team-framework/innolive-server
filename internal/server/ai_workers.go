@@ -84,7 +84,7 @@ func (s *Server) replaceAIWorker(ctx context.Context, from, to string, allowReen
 	}
 
 	preflightCtx, cancel := context.WithTimeout(ctx, s.cfg.AIPreflightTimeout)
-	err := target.Preflight(preflightCtx, string(s.cfg.AIWireFormat), s.cfg.DecoderPinLongEdge)
+	err := target.Preflight(preflightCtx, string(s.cfg.AIWireFormat), s.cfg.DecoderPinLongEdge, s.ai.ServesFaceSwap(to))
 	cancel()
 	if err != nil {
 		return abort(fmt.Errorf("preflight %s: %w", to, err))

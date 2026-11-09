@@ -163,7 +163,7 @@ func (m *ReadinessMonitor) probeTarget(ctx context.Context, client *Client) {
 	}()
 
 	callCtx, cancel := context.WithTimeout(ctx, m.timeout)
-	err := client.Preflight(callCtx, m.wireFormat, m.pinLongEdge)
+	err := client.Preflight(callCtx, m.wireFormat, m.pinLongEdge, m.pool.ServesFaceSwap(address))
 	cancel()
 	if ctx.Err() != nil {
 		// 서버 종료로 끊긴 프로브는 워커 상태가 아니다.

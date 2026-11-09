@@ -203,6 +203,10 @@ func (s *Service) View(j Job, queue []Job) View {
 		}
 		return float64(q.FramesTotal - min(q.FramesDone, q.FramesTotal))
 	}
+	if v.Status == "done" {
+		var done int64
+		v.ETA = &done
+	}
 	if j.Status == "processing" && j.ProcessingFPS > 0 && remaining(j) >= 0 {
 		eta := int64(math.Ceil(remaining(j) / j.ProcessingFPS))
 		v.ETA = &eta

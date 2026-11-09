@@ -29,6 +29,8 @@ import (
 	"github.com/google/uuid"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const maxReferenceUpload = 10 << 20
@@ -507,22 +509,13 @@ func (s *Server) handlePostReferenceFace(w http.ResponseWriter, r *http.Request)
 	for _, face := range prepared {
 		result, err := s.ai.AddWhitelist(r.Context(), clientID, face.data)
 		if err != nil {
-			s.logger.Error("AI AddWhitelist failed", "client_id", clientID, "error", err)
 			s.rollbackReferenceRegistrations(r.Context(), clientID, registered)
-			writeError(w, apiError{Status: http.StatusBadGateway, Code: "ai_unavailable", Message: "AI whitelist registration failed."})
-			return
-		}
-		if strings.HasPrefix(result.Response.GetStatusMessage(), "failed") {
-			msg := result.Response.GetStatusMessage()
-			code := "reference_rejected"
-			switch {
-			case strings.Contains(msg, "No face"), strings.Contains(msg, "landmark"):
-				code = "face_not_detected"
-			case strings.Contains(msg, "read"), strings.Contains(msg, "decode"), strings.Contains(msg, "image"):
-				code = "invalid_image"
+			if code, reason, rejected := referenceRejection(err); rejected {
+				writeError(w, apiError{Status: http.StatusBadRequest, Code: code, Message: "AI 서버가 기준 얼굴 등록을 거부했습니다.", Details: map[string]any{"reason": reason}})
+				return
 			}
-			s.rollbackReferenceRegistrations(r.Context(), clientID, registered)
-			writeError(w, apiError{Status: http.StatusBadRequest, Code: code, Message: "AI 서버가 기준 얼굴 등록을 거부했습니다.", Details: map[string]any{"reason": msg}})
+			s.logger.Error("AI AddWhitelist failed", "client_id", clientID, "error", err)
+			writeError(w, apiError{Status: http.StatusBadGateway, Code: "ai_unavailable", Message: "AI whitelist registration failed."})
 			return
 		}
 		registered = append(registered, referenceFace{Name: name, FaceID: face.faceID, EntryIDs: result.EntryIDs, RegisteredAt: time.Now().UTC()})
@@ -621,6 +614,26 @@ func (s *Server) handlePostReferenceFace(w http.ResponseWriter, r *http.Request)
 // referenceRollbackTimeout은 분리된 롤백의 한계다. 응답이 이미 정해진 뒤 멈춘
 // 워커가 핸들러를 붙잡지 못하게 한다.
 const referenceRollbackTimeout = 5 * time.Second
+
+// referenceRejection은 워커가 사진 자체를 거절한 오류(INVALID_ARGUMENT)를 계약의
+// 400 코드로 옮긴다. 다른 상태(AdaFace 미준비 FAILED_PRECONDITION, 큐 가득 참 등)는
+// 다시 시도할 수 있는 워커 문제라 거절이 아니다. 메시지는 innolive-ai AddWhitelist의
+// 문구를 따른다.
+func referenceRejection(err error) (code, reason string, rejected bool) {
+	var grpcErr interface{ GRPCStatus() *status.Status }
+	if !errors.As(err, &grpcErr) || grpcErr.GRPCStatus().Code() != codes.InvalidArgument {
+		return "", "", false
+	}
+	reason = grpcErr.GRPCStatus().Message()
+	switch {
+	case strings.HasPrefix(reason, "expected exactly one face"):
+		return "face_not_detected", reason, true
+	case strings.HasPrefix(reason, "face image must"):
+		return "invalid_image", reason, true
+	default:
+		return "reference_rejected", reason, true
+	}
+}
 
 // rollbackReferenceRegistrations는 이 요청에서 지금까지 등록한 얼굴의 워커
 // 화이트리스트 엔트리를 워커마다 그 워커가 발급한 id로 지운다. 최선 노력이다 —

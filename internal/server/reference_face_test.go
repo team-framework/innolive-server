@@ -85,6 +85,10 @@ func (w *fakeAIWorker) AddWhitelist(ctx context.Context, request *aiv1.FaceData)
 	switch data := request.GetData(); {
 	case bytes.Contains(data, []byte("REJECT")):
 		return nil, status.Error(codes.InvalidArgument, "expected exactly one face, found 0")
+	case bytes.Contains(data, []byte("TWO_FACES")):
+		return nil, status.Error(codes.InvalidArgument, "expected exactly one face, found 2")
+	case bytes.Contains(data, []byte("ALIGN_FAIL")):
+		return nil, status.Error(codes.InvalidArgument, "five-point alignment transform failed")
 	case bytes.Contains(data, []byte("SMALL_FACE")):
 		return nil, status.Error(codes.InvalidArgument, "face must be at least 40px on its short side")
 	case bytes.Contains(data, []byte("ADAFACE_DOWN")):

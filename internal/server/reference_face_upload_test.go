@@ -224,7 +224,9 @@ func TestUploadMapsWorkerRejectionToContractCode(t *testing.T) {
 		wantCode   string
 	}{
 		{content: "REJECT", wantStatus: http.StatusBadRequest, wantCode: "face_not_detected"},
+		{content: "TWO_FACES", wantStatus: http.StatusBadRequest, wantCode: "face_not_detected"},
 		{content: "SMALL_FACE", wantStatus: http.StatusBadRequest, wantCode: "reference_rejected"},
+		{content: "ALIGN_FAIL", wantStatus: http.StatusBadRequest, wantCode: "reference_rejected"},
 		{content: "ADAFACE_DOWN", wantStatus: http.StatusBadGateway, wantCode: "ai_unavailable"},
 	}
 	for _, tc := range cases {

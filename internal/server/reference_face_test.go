@@ -81,8 +81,14 @@ func (w *fakeAIWorker) AddWhitelist(ctx context.Context, request *aiv1.FaceData)
 			return nil, ctx.Err()
 		}
 	}
-	if bytes.Contains(request.GetData(), []byte("REJECT")) {
-		return &aiv1.WhitelistResponse{StatusMessage: "failed: No face detected"}, nil
+	// 실제 워커(innolive-ai 63b48a3 AddWhitelist)는 거절을 gRPC 상태로 끝낸다.
+	switch data := request.GetData(); {
+	case bytes.Contains(data, []byte("REJECT")):
+		return nil, status.Error(codes.InvalidArgument, "expected exactly one face, found 0")
+	case bytes.Contains(data, []byte("SMALL_FACE")):
+		return nil, status.Error(codes.InvalidArgument, "face must be at least 40px on its short side")
+	case bytes.Contains(data, []byte("ADAFACE_DOWN")):
+		return nil, status.Error(codes.FailedPrecondition, "AdaFace is not available")
 	}
 	if w.onAdd != nil {
 		w.mu.Lock()

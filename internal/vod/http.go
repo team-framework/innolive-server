@@ -435,37 +435,64 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer func() { cancel(); <-done }()
+	s.transfer(1)
+	defer s.transfer(-1)
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"vod-%s.mp4\"", j.ID))
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Accept-Ranges", "none")
-	w.WriteHeader(200)
-	buf := make([]byte, 64*1024)
-	for {
+	// 결과 파일은 done 이후 바뀌지 않으므로 작업 ID가 If-Range의 강한 검증자다.
+	w.Header().Set("ETag", strconv.Quote(j.ID.String()))
+	body := &authorizedResult{file: f, check: func() error {
 		if ctx.Err() != nil || !s.Now().Before(*j.ResultExpiresAt) {
-			panic(http.ErrAbortHandler)
+			return errResultRevoked
 		}
-		// Re-authorize each chunk across server slots. The watcher above also
-		// interrupts a write blocked on a slow client; polling alone could let
-		// a fast transfer finish after DELETE before the next watcher tick.
-		current, checkErr := db.Get(ctx, j.ID, j.UserID)
-		if checkErr != nil || current.Status != "done" {
-			panic(http.ErrAbortHandler)
+		current, e := db.Get(ctx, j.ID, j.UserID)
+		if e != nil || current.Status != "done" {
+			return errResultRevoked
 		}
-		n, e := f.Read(buf)
-		if n > 0 {
-			if _, we := w.Write(buf[:n]); we != nil {
-				panic(http.ErrAbortHandler)
-			}
-		}
-		if e == io.EOF {
-			return
-		}
-		if e != nil {
-			panic(http.ErrAbortHandler)
-		}
+		return nil
+	}}
+	// Range로 끊긴 곳부터 이어 받는다(V-9). ServeContent가 Range·If-Range·416을 처리한다.
+	http.ServeContent(w, r, "", info.ModTime(), body)
+	if body.revoked {
+		panic(http.ErrAbortHandler)
 	}
+}
+
+var errResultRevoked = errors.New("vod result revoked")
+
+// authorizedResult는 결과 파일을 읽으면서 64 KiB마다 다운로드 권한을 다시 본다.
+// 서버 슬롯이 달라도 DELETE·만료가 전송을 멈추게 한다. 위의 watcher는 느린
+// 클라이언트에 막힌 쓰기를 끊고, 이 확인은 watcher 주기 사이에 빠른 전송이
+// 끝나 버리는 것을 막는다.
+type authorizedResult struct {
+	file    *os.File
+	check   func() error
+	unread  int64
+	revoked bool
+}
+
+func (a *authorizedResult) Read(p []byte) (int, error) {
+	if a.revoked {
+		return 0, errResultRevoked
+	}
+	if a.unread <= 0 {
+		if err := a.check(); err != nil {
+			a.revoked = true
+			return 0, err
+		}
+		a.unread = 64 * 1024
+	}
+	if int64(len(p)) > a.unread {
+		p = p[:a.unread]
+	}
+	n, err := a.file.Read(p)
+	a.unread -= int64(n)
+	return n, err
+}
+
+func (a *authorizedResult) Seek(offset int64, whence int) (int64, error) {
+	return a.file.Seek(offset, whence)
 }
 
 // multipartAllowance bounds the multipart framing (boundaries, part headers,

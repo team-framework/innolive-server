@@ -136,3 +136,15 @@ func TestEgressUnitsByPlanGauge(t *testing.T) {
 		}
 	}
 }
+
+// 배포 드레인은 이 값이 0이 될 때까지 옛 슬롯을 남겨 둔다(V-9).
+func TestWritePrometheusIncludesVODTransfers(t *testing.T) {
+	r := New()
+	r.AddVODTransfers(3)
+	r.AddVODTransfers(-1)
+	var output bytes.Buffer
+	r.WritePrometheus(&output)
+	if !strings.Contains(output.String(), "# TYPE innolive_vod_transfers_active gauge\ninnolive_vod_transfers_active 2\n") {
+		t.Fatalf("metrics missing VOD transfer gauge:\n%s", output.String())
+	}
+}

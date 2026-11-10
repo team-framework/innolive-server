@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,6 +139,79 @@ func (s *Store) Page(ctx context.Context, user uuid.UUID, upper time.Time, after
 	var jobs []Job
 	err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&jobs).Error
 	return jobs, err
+}
+
+// sweepBatch는 한 쿼리에 넣는 작업 ID 수의 상한이다.
+const sweepBatch = 1000
+
+// SweepCandidates는 스위퍼가 다룰 작업이다. 디렉터리가 남은 작업, 지울 원본 파일명이
+// 남은 작업, 만료로 바꿀 done 작업만 읽는다(V-8). 디렉터리가 없는 끝난 작업은
+// 파기와 감사 기록을 이미 마쳤다.
+func (s *Store) SweepCandidates(ctx context.Context, dirs []uuid.UUID, now time.Time) ([]Job, error) {
+	seen := map[uuid.UUID]bool{}
+	var jobs []Job
+	add := func(batch []Job) {
+		for _, j := range batch {
+			if !seen[j.ID] {
+				seen[j.ID] = true
+				jobs = append(jobs, j)
+			}
+		}
+	}
+	for start := 0; start < len(dirs); start += sweepBatch {
+		var batch []Job
+		if err := s.DB.WithContext(ctx).Where("id IN ?", dirs[start:min(start+sweepBatch, len(dirs))]).Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		add(batch)
+	}
+	var batch []Job
+	err := s.DB.WithContext(ctx).
+		Where("original_filename IS NOT NULL OR (status = 'done' AND result_expires_at <= ?)", now).
+		Find(&batch).Error
+	if err != nil {
+		return nil, err
+	}
+	add(batch)
+	slices.SortFunc(jobs, func(a, b Job) int {
+		if c := a.QueuedAt.Compare(b.QueuedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	return jobs, nil
+}
+
+// NextDeadline은 now 뒤의 가장 이른 파기 기한이다. 없으면 0이다.
+func (s *Store) NextDeadline(ctx context.Context, now time.Time) (time.Time, error) {
+	var next struct{ At *time.Time }
+	err := s.DB.WithContext(ctx).Raw(`SELECT LEAST(
+		(SELECT min(original_delete_at) FROM vod_jobs WHERE original_delete_at > ?),
+		(SELECT min(result_expires_at) FROM vod_jobs WHERE result_expires_at > ?)) AS at`, now, now).Scan(&next).Error
+	if err != nil || next.At == nil {
+		return time.Time{}, err
+	}
+	return *next.At, nil
+}
+
+// Purged는 작업별로 감사 기록이 있는 파일 종류다.
+func (s *Store) Purged(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	out := map[uuid.UUID]map[string]bool{}
+	for start := 0; start < len(ids); start += sweepBatch {
+		var rows []DeletionLog
+		err := s.DB.WithContext(ctx).Select("job_id", "file_kind").
+			Where("job_id IN ?", ids[start:min(start+sweepBatch, len(ids))]).Find(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if out[row.JobID] == nil {
+				out[row.JobID] = map[string]bool{}
+			}
+			out[row.JobID][row.FileKind] = true
+		}
+	}
+	return out, nil
 }
 
 // Version compare-and-swap keeps late worker messages from resurrecting deleted jobs.

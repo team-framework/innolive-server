@@ -262,7 +262,7 @@ func (e *Engine) releaseTarget(ctx context.Context, j *Job) error {
 }
 func (e *Engine) Tick(ctx context.Context) error {
 	db := e.Service.store.Load()
-	jobs, err := db.All(ctx)
+	jobs, err := db.Schedulable(ctx)
 	if err != nil {
 		return err
 	}
@@ -284,8 +284,14 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	e.mu.Unlock()
 	if len(pending) > 0 {
+		// 워커가 보고한 작업이 끝난 작업이어도 모르는 작업으로 보고 취소하지 않게
+		// 전체를 읽는다. 정리하지 못한 워커가 있을 때만 이 경로를 탄다.
+		all, err := db.All(ctx)
+		if err != nil {
+			return err
+		}
 		known := map[string]Job{}
-		for _, j := range jobs {
+		for _, j := range all {
 			known[j.ID.String()] = j
 		}
 		for _, target := range pending {
@@ -500,21 +506,11 @@ func (e *Engine) runJob(ctx context.Context, j Job, lease *ai.VODLease) {
 		if err != nil {
 			// Get hides deleted jobs. Confirm the tombstone separately; DB outages do not
 			// authorize cancellation or filesystem deletion.
-			all, readErr := db.All(ctx)
+			row, readErr := db.Find(ctx, j.ID)
 			if readErr != nil {
 				continue
 			}
-			found := false
-			for _, row := range all {
-				if row.ID == j.ID {
-					current = row
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
+			current = row
 		}
 		j = current
 		if e.targetRemoved(lease.Target) {

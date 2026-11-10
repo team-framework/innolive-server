@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -245,7 +244,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	queue, e := db.All(r.Context())
+	queue, e := s.queue(r.Context(), db)
 	if e != nil {
 		fail(w, 503, "service_unavailable")
 		return
@@ -290,27 +289,16 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	queue, e := db.All(r.Context())
+	jobs, e := db.Page(r.Context(), user, c.Upper, c.At, c.ID, limit+1)
 	if e != nil {
 		fail(w, 503, "service_unavailable")
 		return
 	}
-	jobs := make([]Job, 0)
-	for _, j := range queue {
-		if j.UserID != user || j.DeletedAt != nil || j.CreatedAt.After(c.Upper) {
-			continue
-		}
-		if !c.At.IsZero() && (j.CreatedAt.After(c.At) || (j.CreatedAt.Equal(c.At) && j.ID.String() >= c.ID)) {
-			continue
-		}
-		jobs = append(jobs, j)
+	queue, e := s.queue(r.Context(), db)
+	if e != nil {
+		fail(w, 503, "service_unavailable")
+		return
 	}
-	sort.Slice(jobs, func(i, k int) bool {
-		if jobs[i].CreatedAt.Equal(jobs[k].CreatedAt) {
-			return jobs[i].ID.String() > jobs[k].ID.String()
-		}
-		return jobs[i].CreatedAt.After(jobs[k].CreatedAt)
-	})
 	var next *string
 	if len(jobs) > limit {
 		jobs = jobs[:limit]
@@ -326,6 +314,12 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		views = append(views, s.View(j, queue))
 	}
 	reply(w, 200, map[string]any{"jobs": views, "next_cursor": next})
+}
+
+// queue는 View가 대기 순서와 예상 시간을 계산하는 데 쓰는 작업이다. 처리 속도
+// 표본은 최근 10분 안에 갱신된 작업이다.
+func (s *Service) queue(ctx context.Context, db *Store) ([]Job, error) {
+	return db.Queue(ctx, s.Now().Add(-etaSampleWindow))
 }
 func (s *Service) cursorMAC(b []byte) []byte {
 	h := hmac.New(sha256.New, s.cursorKey)
@@ -461,9 +455,13 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request) {
 
 var errResultRevoked = errors.New("vod result revoked")
 
-// authorizedResult는 결과 파일을 읽으면서 64 KiB마다 다운로드 권한을 다시 본다.
-// 서버 슬롯이 달라도 DELETE·만료가 전송을 멈추게 한다. 위의 watcher는 느린
-// 클라이언트에 막힌 쓰기를 끊고, 이 확인은 watcher 주기 사이에 빠른 전송이
+// resultRecheckBytes마다 다운로드 권한을 DB에서 다시 본다. 64 KiB마다 보면 2 GiB
+// 전송이 3만 번 넘게 조회한다(V-7).
+const resultRecheckBytes = 4 << 20
+
+// authorizedResult는 결과 파일을 읽으면서 resultRecheckBytes마다 다운로드 권한을
+// 다시 본다. 서버 슬롯이 달라도 DELETE·만료가 전송을 멈추게 한다. 위의 watcher는
+// 느린 클라이언트에 막힌 쓰기를 끊고, 이 확인은 watcher 주기 사이에 빠른 전송이
 // 끝나 버리는 것을 막는다.
 type authorizedResult struct {
 	file    *os.File
@@ -481,7 +479,7 @@ func (a *authorizedResult) Read(p []byte) (int, error) {
 			a.revoked = true
 			return 0, err
 		}
-		a.unread = 64 * 1024
+		a.unread = resultRecheckBytes
 	}
 	if int64(len(p)) > a.unread {
 		p = p[:a.unread]

@@ -175,6 +175,9 @@ type Failure struct {
 	Message string `json:"message"`
 }
 
+// etaSampleWindow 안에 갱신된 작업의 처리 속도로 대기 작업의 예상 시간을 낸다.
+const etaSampleWindow = 10 * time.Minute
+
 func (s *Service) View(j Job, queue []Job) View {
 	v := View{ID: j.ID.String(), Status: j.Status, Progress: j.Progress, CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt, CompletedAt: j.CompletedAt, OriginalDeleteAt: j.OriginalDeleteAt, ResultExpiresAt: j.ResultExpiresAt}
 	if !j.filenameExpired(s.Now()) {
@@ -189,7 +192,7 @@ func (s *Service) View(j Job, queue []Job) View {
 	var speed float64
 	var samples int
 	for _, q := range queue {
-		if q.ProcessingFPS > 0 && q.UpdatedAt.After(s.Now().Add(-10*time.Minute)) {
+		if q.ProcessingFPS > 0 && q.UpdatedAt.After(s.Now().Add(-etaSampleWindow)) {
 			speed += q.ProcessingFPS
 			samples++
 		}

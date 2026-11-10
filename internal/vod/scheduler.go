@@ -58,12 +58,16 @@ func (e *Engine) Run(ctx context.Context) {
 			if err == nil && locked {
 				e.lead(ctx, conn)
 			}
-			// A connection with a possibly held advisory lock must not return to the pool.
-			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if _, unlockErr := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", leaderKey); unlockErr != nil {
-				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			// 잡지 않은 lock을 풀면 PostgreSQL이 매번 WARNING을 남긴다(V-11). 결과를 모르는
+			// 획득 시도도 잡혔을 수 있으므로 푼다. A connection with a possibly held
+			// advisory lock must not return to the pool.
+			if err != nil || locked {
+				unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if _, unlockErr := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", leaderKey); unlockErr != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+				unlockCancel()
 			}
-			unlockCancel()
 			_ = conn.Close()
 		}
 		select {
@@ -262,7 +266,7 @@ func (e *Engine) releaseTarget(ctx context.Context, j *Job) error {
 }
 func (e *Engine) Tick(ctx context.Context) error {
 	db := e.Service.store.Load()
-	jobs, err := db.All(ctx)
+	jobs, err := db.Schedulable(ctx)
 	if err != nil {
 		return err
 	}
@@ -284,8 +288,14 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	e.mu.Unlock()
 	if len(pending) > 0 {
+		// 워커가 보고한 작업이 끝난 작업이어도 모르는 작업으로 보고 취소하지 않게
+		// 전체를 읽는다. 정리하지 못한 워커가 있을 때만 이 경로를 탄다.
+		all, err := db.All(ctx)
+		if err != nil {
+			return err
+		}
 		known := map[string]Job{}
-		for _, j := range jobs {
+		for _, j := range all {
 			known[j.ID.String()] = j
 		}
 		for _, target := range pending {
@@ -500,21 +510,11 @@ func (e *Engine) runJob(ctx context.Context, j Job, lease *ai.VODLease) {
 		if err != nil {
 			// Get hides deleted jobs. Confirm the tombstone separately; DB outages do not
 			// authorize cancellation or filesystem deletion.
-			all, readErr := db.All(ctx)
+			row, readErr := db.Find(ctx, j.ID)
 			if readErr != nil {
 				continue
 			}
-			found := false
-			for _, row := range all {
-				if row.ID == j.ID {
-					current = row
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
+			current = row
 		}
 		j = current
 		if e.targetRemoved(lease.Target) {

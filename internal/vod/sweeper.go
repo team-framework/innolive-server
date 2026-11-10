@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"github.com/google/uuid"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Sweep removes originals and work immediately after acknowledged termination,
@@ -22,7 +24,21 @@ func (s *Service) Sweep(ctx context.Context) error {
 	if db == nil {
 		return nil
 	}
-	jobs, err := db.All(ctx)
+	dirs, err := s.jobDirs()
+	if err != nil {
+		return err
+	}
+	jobs, err := db.SweepCandidates(ctx, dirs, s.Now())
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(jobs))
+	for _, j := range jobs {
+		if j.Terminal() {
+			ids = append(ids, j.ID)
+		}
+	}
+	purged, err := db.Purged(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -62,7 +78,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 		}
 		clean := true
 		for _, kind := range []string{"original", "work", "partial"} {
-			if err := s.purge(ctx, j, kind, reason); err != nil {
+			if err := s.purge(ctx, j, kind, reason, purged[j.ID][kind]); err != nil {
 				errs = append(errs, err)
 				clean = false
 			}
@@ -73,7 +89,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 			if expired {
 				resultReason = "result_expired"
 			}
-			if err := s.purge(ctx, j, "result", resultReason); err != nil {
+			if err := s.purge(ctx, j, "result", resultReason, purged[j.ID]["result"]); err != nil {
 				errs = append(errs, err)
 				clean = false
 			}
@@ -84,6 +100,13 @@ func (s *Service) Sweep(ctx context.Context) error {
 					errs = append(errs, err)
 				}
 			}
+			// 파일과 감사 기록을 모두 마친 작업은 빈 디렉터리를 남기지 않는다(V-8).
+			// 디렉터리가 없으면 다음 스윕부터 이 작업을 다시 읽지 않는다.
+			if clean {
+				if err := s.removeJobDir(j.ID); err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
 	}
 	if err := s.sweepOrphans(ctx, jobs); err != nil {
@@ -91,7 +114,41 @@ func (s *Service) Sweep(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
-func (s *Service) purge(ctx context.Context, j Job, kind, reason string) error {
+
+// jobDirs는 VOD 루트에 남은 작업 디렉터리의 ID다. 작업 디렉터리를 가장한 심볼릭
+// 링크도 포함해 purge가 거부하게 한다.
+func (s *Service) jobDirs() ([]uuid.UUID, error) {
+	entries, err := os.ReadDir(s.Config.Root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for _, entry := range entries {
+		if id, err := uuid.Parse(entry.Name()); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Service) removeJobDir(id uuid.UUID) error {
+	root, err := os.OpenRoot(s.Config.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(id.String()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// purge는 파일을 지우고 감사 기록을 남긴다. 이미 감사 기록이 있고 파일도 없으면
+// 아무것도 하지 않는다(V-8). 파일이 다시 보이면 기록이 있어도 지운다.
+func (s *Service) purge(ctx context.Context, j Job, kind, reason string, recorded bool) error {
 	path := s.Path(j, kind)
 	relative, err := filepath.Rel(s.Config.Root, path)
 	if err != nil {
@@ -103,6 +160,11 @@ func (s *Service) purge(ctx context.Context, j Job, kind, reason string) error {
 		return err
 	}
 	defer root.Close()
+	if recorded {
+		if _, err := root.Lstat(relative); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+	}
 	if err := root.RemoveAll(relative); err != nil {
 		return err
 	}
@@ -131,18 +193,10 @@ func (s *Service) RunSweeper(ctx context.Context) {
 		}
 		wait := s.Config.SweepInterval
 		if db := s.store.Load(); db != nil {
-			jobs, err := db.All(ctx)
-			if err == nil {
-				for _, j := range jobs {
-					for _, deadline := range []*time.Time{j.OriginalDeleteAt, j.ResultExpiresAt} {
-						if deadline == nil {
-							continue
-						}
-						remaining := deadline.Sub(s.Now())
-						if remaining > 0 && remaining < wait {
-							wait = remaining
-						}
-					}
+			now := s.Now()
+			if deadline, err := db.NextDeadline(ctx, now); err == nil && !deadline.IsZero() {
+				if remaining := deadline.Sub(now); remaining > 0 && remaining < wait {
+					wait = remaining
 				}
 			}
 		}
@@ -195,7 +249,7 @@ func (s *Service) sweepOrphans(ctx context.Context, jobs []Job) error {
 		}
 		j := Job{ID: id}
 		for _, kind := range []string{"original", "work", "partial", "result"} {
-			if err := s.purge(ctx, j, kind, "abandoned_upload"); err != nil {
+			if err := s.purge(ctx, j, kind, "abandoned_upload", false); err != nil {
 				return err
 			}
 		}

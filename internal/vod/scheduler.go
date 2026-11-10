@@ -58,12 +58,16 @@ func (e *Engine) Run(ctx context.Context) {
 			if err == nil && locked {
 				e.lead(ctx, conn)
 			}
-			// A connection with a possibly held advisory lock must not return to the pool.
-			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if _, unlockErr := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", leaderKey); unlockErr != nil {
-				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			// 잡지 않은 lock을 풀면 PostgreSQL이 매번 WARNING을 남긴다(V-11). 결과를 모르는
+			// 획득 시도도 잡혔을 수 있으므로 푼다. A connection with a possibly held
+			// advisory lock must not return to the pool.
+			if err != nil || locked {
+				unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if _, unlockErr := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", leaderKey); unlockErr != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+				unlockCancel()
 			}
-			unlockCancel()
 			_ = conn.Close()
 		}
 		select {

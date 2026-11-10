@@ -455,9 +455,13 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request) {
 
 var errResultRevoked = errors.New("vod result revoked")
 
-// authorizedResult는 결과 파일을 읽으면서 64 KiB마다 다운로드 권한을 다시 본다.
-// 서버 슬롯이 달라도 DELETE·만료가 전송을 멈추게 한다. 위의 watcher는 느린
-// 클라이언트에 막힌 쓰기를 끊고, 이 확인은 watcher 주기 사이에 빠른 전송이
+// resultRecheckBytes마다 다운로드 권한을 DB에서 다시 본다. 64 KiB마다 보면 2 GiB
+// 전송이 3만 번 넘게 조회한다(V-7).
+const resultRecheckBytes = 4 << 20
+
+// authorizedResult는 결과 파일을 읽으면서 resultRecheckBytes마다 다운로드 권한을
+// 다시 본다. 서버 슬롯이 달라도 DELETE·만료가 전송을 멈추게 한다. 위의 watcher는
+// 느린 클라이언트에 막힌 쓰기를 끊고, 이 확인은 watcher 주기 사이에 빠른 전송이
 // 끝나 버리는 것을 막는다.
 type authorizedResult struct {
 	file    *os.File
@@ -475,7 +479,7 @@ func (a *authorizedResult) Read(p []byte) (int, error) {
 			a.revoked = true
 			return 0, err
 		}
-		a.unread = 64 * 1024
+		a.unread = resultRecheckBytes
 	}
 	if int64(len(p)) > a.unread {
 		p = p[:a.unread]

@@ -91,5 +91,5 @@ Debian은 `--enable-gpl`과 `libx264`를 포함해 빌드하므로 이 바이너
 | `golang:1.25-bookworm` | 빌드 단계. 최종 이미지에 포함되지 않습니다. |
 | `debian:bookworm-slim` | 런타임 |
 
-프로젝트의 Apache License 2.0은 InnoLive 자체 소스 코드에만 적용됩니다.
+프로젝트의 PolyForm Strict License 1.0.0은 InnoLive 자체 소스 코드에만 적용됩니다.
 제3자 소프트웨어는 각자의 라이선스를 따릅니다.

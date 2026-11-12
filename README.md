@@ -477,7 +477,11 @@ Apache-2.0)입니다. 런타임 컨테이너의 FFmpeg은 Debian이 `--enable-gp
 
 ## 라이선스
 
-이 프로젝트는 [Apache License 2.0](LICENSE) 하에 배포됩니다.
+Copyright 2026 team-framework
+
+이 프로젝트는 [PolyForm Strict License 1.0.0](LICENSE)을 따릅니다. 비상업적 목적의
+사용만 허용하며, 상업적 사용과 수정·재배포는 허용하지 않습니다. 이 범위를 벗어난
+사용에는 저작권자의 별도 허가가 필요합니다.
 
 ### 세션별 AI 처리 위치
 

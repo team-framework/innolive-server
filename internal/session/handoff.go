@@ -58,6 +58,9 @@ type SessionSnapshot struct {
 	BroadcastRemaining   *int64                    `json:"broadcast_remaining,omitempty"`
 	DirectStops          map[string]string         `json:"direct_stops,omitempty"`
 	Targets              []TargetSnapshot          `json:"targets"`
+	// ViewerHash는 시청 토큰 다이제스트다(#576). 이관 뒤에도 시청 기기가 같은 링크로
+	// 다시 붙는다. 비어 있으면 발급된 토큰이 없다.
+	ViewerHash string `json:"viewer_hash,omitempty"`
 	// exportedVersion은 스냅샷을 뜬 시점의 세션 UpdatedAt이다. 넘기지 않는다.
 	exportedVersion time.Time
 }
@@ -127,6 +130,9 @@ func (m *Manager) ExportSession(id string) (SessionSnapshot, error) {
 		Notices:              append([]Notice(nil), s.notices...),
 		exportedVersion:      s.UpdatedAt,
 	}
+	if s.hasViewerToken {
+		snapshot.ViewerHash = hex.EncodeToString(s.viewerHash[:])
+	}
 	if s.broadcast != nil {
 		copy := *s.broadcast
 		snapshot.Broadcast = &copy
@@ -182,6 +188,12 @@ func (m *Manager) ImportSession(snapshot SessionSnapshot, commit bool) error {
 	ownerHash, err := decodeOwnerHash(snapshot.OwnerHash)
 	if err != nil {
 		return err
+	}
+	var viewerHash [32]byte
+	if snapshot.ViewerHash != "" {
+		if viewerHash, err = decodeOwnerHash(snapshot.ViewerHash); err != nil {
+			return fmt.Errorf("viewer hash: %w", err)
+		}
 	}
 	if _, err := uuid.Parse(snapshot.ID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
@@ -251,6 +263,8 @@ func (m *Manager) ImportSession(snapshot SessionSnapshot, commit bool) error {
 		notices:              append([]Notice(nil), snapshot.Notices...),
 		broadcastRemaining:   snapshot.BroadcastRemaining,
 		ownerHash:            ownerHash,
+		viewerHash:           viewerHash,
+		hasViewerToken:       snapshot.ViewerHash != "",
 		cancel:               cancel,
 		// 클라이언트는 연결이 끊긴 뒤 다시 붙는다. 이전 프로세스에서 연결돼 있었으므로
 		// 복구 중으로 시작해 ICE restart offer를 복구 시도로 받아들이고, 복구 창이

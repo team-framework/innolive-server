@@ -79,6 +79,8 @@ type TranscoderOptions struct {
 	// EgressVideoEncoder는 RTMP 송출 인코더다. 빈 값(기본)은 종전 libx264이며,
 	// 그때 egress 인자는 바이트 단위로 종전과 같다.
 	EgressVideoEncoder config.EgressVideoEncoder
+	// viewer가 있으면 H.264 인코더가 시청 기기용 인자를 쓴다(#576). NewViewerEncoder만 정한다.
+	viewer *viewerEncoding
 }
 
 // decoderOutput은 디코더가 내보낼 치수와 그것을 강제하는 -vf 체인을 정한다.

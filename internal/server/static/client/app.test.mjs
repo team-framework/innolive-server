@@ -125,6 +125,11 @@ const buttonKeys = [
   "devResetEmail",
   "devResetPassword",
   "devResetCode",
+  "viewerLink",
+  "viewerLinkBtn",
+  "copyViewerLinkBtn",
+  "revokeViewerBtn",
+  "viewerLinkDetail",
 ];
 const sessionDetailKeys = [
   "sessionJson",
@@ -239,7 +244,7 @@ async function loadApp({ fetchImpl, navigator } = {}) {
 
   const source = await readFile(appPath, "utf8");
   vm.runInNewContext(
-    `${source}\nglobalThis.__appTestHooks = { state, els, renderTargets, controlTarget, applyPlatformSelection, selectedPlatforms, prepareBroadcast, refreshPlan, modeAvailability, loadYoutubeCategories, setYoutubeCategory, renderSwitchStatus, pauseBroadcast, togglePrivacy, applyMosaicConfig, broadcastControlTargets, addRemoteCandidate, flushRemoteCandidateQueue, queueOrSendCandidate, rememberLocalCandidateGeneration, refreshCurrentSession, runNetworkRecoveryAttempt, startNetworkRecoveryStatusObserver, stopBroadcast, changeBroadcastMode, updateButtons, completeChzzkConnect, saveBroadcastSettings, searchChzzkCategories, applyChzzkCategorySelection, createSession, buildVideoConstraints, syncCaptureResolution, renderUpgradeOffer, acceptUpgradeOffer, confirmUpgradeOption, declineUpgradeOffer, applyLiveSettings, closeSessionOnPageHide, disconnectYoutube, disconnectChzzk, refreshStreamingAccounts, prepareTargetWithConfirm, renderSessionNotices, renderBroadcastWarnings, signIn, showView, renderAdminSessions, closeAdminSession, devRequest, handleDevSocialLogin, maskDevTokens, selectDevFeature, renderDevAccountTree, devSignUp, devRefreshToken, devLogout, devWithdraw, devCheckV1Routes, devPasswordResetStart, devPasswordResetVerify, ensureLocalMedia, renderReferenceFaceStatus, reregisterReferenceFace };`,
+    `${source}\nglobalThis.__appTestHooks = { state, els, renderTargets, controlTarget, applyPlatformSelection, selectedPlatforms, prepareBroadcast, refreshPlan, modeAvailability, loadYoutubeCategories, setYoutubeCategory, renderSwitchStatus, pauseBroadcast, togglePrivacy, applyMosaicConfig, broadcastControlTargets, addRemoteCandidate, flushRemoteCandidateQueue, queueOrSendCandidate, rememberLocalCandidateGeneration, refreshCurrentSession, runNetworkRecoveryAttempt, startNetworkRecoveryStatusObserver, stopBroadcast, changeBroadcastMode, updateButtons, completeChzzkConnect, saveBroadcastSettings, searchChzzkCategories, applyChzzkCategorySelection, createSession, buildVideoConstraints, syncCaptureResolution, renderUpgradeOffer, acceptUpgradeOffer, confirmUpgradeOption, declineUpgradeOffer, applyLiveSettings, closeSessionOnPageHide, disconnectYoutube, disconnectChzzk, refreshStreamingAccounts, prepareTargetWithConfirm, renderSessionNotices, renderBroadcastWarnings, signIn, showView, renderAdminSessions, closeAdminSession, devRequest, handleDevSocialLogin, maskDevTokens, selectDevFeature, renderDevAccountTree, devSignUp, devRefreshToken, devLogout, devWithdraw, devCheckV1Routes, devPasswordResetStart, devPasswordResetVerify, ensureLocalMedia, renderReferenceFaceStatus, reregisterReferenceFace, createViewerLink, revokeViewer };`,
     context,
     { filename: appPath },
   );
@@ -2033,4 +2038,64 @@ test("재등록이 필요한 얼굴을 표시하고 face_id로 다시 등록한�
   assert.equal(form.getAll("images").length, 1);
   assert.equal(form.get("images").name, "face.jpg");
   assert.equal(els.referenceFaceState.textContent, "등록됨");
+});
+
+test("TV 시청 링크는 시청 토큰을 fragment에 싣고, 끊으면 링크를 지운다", async () => {
+  const calls = [];
+  const { createViewerLink, revokeViewer, updateButtons, state, els } = await loadApp({
+    async fetchImpl(url, options) {
+      calls.push({ path: String(url), method: options.method });
+      if (options.method === "DELETE") {
+        return { ok: true, status: 204, statusText: "No Content", text: async () => "" };
+      }
+      return jsonResponse({ session_id: "s-1", viewer_token: "viewer secret" }, 201);
+    },
+  });
+  state.accessToken = "access-token";
+  state.ownerToken = "owner-token";
+  state.session = { session_id: "s-1", ai_processing: "server", media: {} };
+
+  await createViewerLink();
+  assert.equal(calls[0].method, "POST");
+  assert.match(calls[0].path, /\/sessions\/s-1\/viewer-token$/);
+  const link = new URL(els.viewerLink.value);
+  assert.equal(link.origin, "https://example.test");
+  assert.equal(link.pathname, "/client/watch.html");
+  assert.equal(link.search, "");
+  const fragment = new URLSearchParams(link.hash.slice(1));
+  assert.equal(fragment.get("session"), "s-1");
+  assert.equal(fragment.get("token"), "viewer secret");
+  updateButtons();
+  assert.equal(els.copyViewerLinkBtn.disabled, false);
+
+  await revokeViewer();
+  assert.equal(calls[1].method, "DELETE");
+  assert.match(calls[1].path, /\/sessions\/s-1\/viewer$/);
+  assert.equal(els.viewerLink.value, "");
+});
+
+test("온디바이스 세션은 TV 시청 링크를 만들 수 없다", async () => {
+  const { updateButtons, state, els } = await loadApp();
+  state.accessToken = "access-token";
+  state.session = { session_id: "s-1", ai_processing: "on_device", media: {} };
+  updateButtons();
+  assert.equal(els.viewerLinkBtn.disabled, true);
+  assert.equal(els.revokeViewerBtn.disabled, true);
+});
+
+test("시청 페이지는 fragment에서 세션·토큰을 읽고 403은 다시 시도하지 않는다", async () => {
+  const source = await readFile(fileURLToPath(new URL("./watch.js", import.meta.url)), "utf8");
+  const context = { URLSearchParams };
+  context.globalThis = context;
+  vm.runInNewContext(`${source}\nglobalThis.__watchHooks = { parseWatchParams, watchRetryPolicy };`, context);
+  const { parseWatchParams, watchRetryPolicy } = context.__watchHooks;
+
+  assert.equal(JSON.stringify(parseWatchParams("#session=s-1&token=abc%2B1")), JSON.stringify({ session: "s-1", token: "abc+1" }));
+  assert.equal(parseWatchParams("#session=s-1"), null);
+  assert.equal(parseWatchParams(""), null);
+  assert.equal(watchRetryPolicy(403).retry, false);
+  assert.equal(watchRetryPolicy(409).retry, false);
+  assert.equal(watchRetryPolicy(404).retry, true);
+  assert.equal(watchRetryPolicy(503).retry, true);
+  assert.equal(watchRetryPolicy(500).retry, true);
 });

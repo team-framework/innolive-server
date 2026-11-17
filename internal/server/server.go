@@ -145,6 +145,9 @@ func New(
 	mux.Handle("POST /reference-face", requireUser(s.withUserOperation(http.HandlerFunc(s.handlePostReferenceFace))))
 	mux.Handle("DELETE /reference-face", requireUser(s.withUserOperation(http.HandlerFunc(s.handleDeleteReferenceFace))))
 	mux.Handle("DELETE /reference-face/{face_id}", requireUser(s.withUserOperation(http.HandlerFunc(s.handleDeleteReferenceFaceByID))))
+	mux.Handle("POST /sessions/{session_id}/viewer-token", requireUser(s.requireSessionOwner(s.handleIssueViewerToken)))
+	mux.Handle("DELETE /sessions/{session_id}/viewer", requireUser(s.requireSessionOwner(s.handleRevokeViewer)))
+	mux.HandleFunc("POST /viewer/sessions/{session_id}/offer", s.handleViewerOffer)
 	mux.HandleFunc("GET /signaling", s.handleSignaling)
 	mux.Handle("/client/", s.clientHandler())
 	// pprof는 힙·고루틴 덤프와 프로세스 argv를 그대로 노출하므로 기본값은 꺼짐이다.

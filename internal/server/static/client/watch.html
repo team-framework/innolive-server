@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>InnoLive TV 시청</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #000;
+        color: #f2f2f2;
+        font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        cursor: none;
+      }
+      video {
+        width: 100vw;
+        height: 100vh;
+        object-fit: contain;
+        background: #000;
+      }
+      #status {
+        position: fixed;
+        left: 50%;
+        bottom: 6vh;
+        transform: translateX(-50%);
+        max-width: min(90vw, 720px);
+        padding: 12px 18px;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.72);
+        font-size: clamp(16px, 2.2vw, 28px);
+        text-align: center;
+        line-height: 1.4;
+      }
+      #status[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 음성은 보내지 않으므로 음소거로 자동 재생한다(#576). -->
+    <video id="video" autoplay muted playsinline></video>
+    <p id="status" role="status" aria-live="polite">연결 준비 중…</p>
+    <script src="watch.js"></script>
+  </body>
+</html>

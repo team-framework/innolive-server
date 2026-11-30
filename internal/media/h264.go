@@ -286,6 +286,14 @@ func (t *FFmpegTranscoder) startH264Encoder(ctx context.Context, width, height u
 		arguments = append(arguments, "-threads", strconv.Itoa(t.options.EncoderThreads))
 	}
 	arguments = append(arguments, "-vf", zoomFilter(width, height))
+	if t.options.viewer != nil {
+		arguments = append(arguments, t.viewerEncoderArguments(width, height)...)
+		process, err := t.startFFmpeg(ctx, "viewer_encoder", nil, nil, arguments...)
+		if err != nil {
+			return nil, fmt.Errorf("start FFmpeg viewer H.264 encoder: %w", err)
+		}
+		return process, nil
+	}
 	bitrate := returnVideoBitrateFor(width, height)
 	arguments = append(arguments,
 		"-an", "-c:v", "libx264", "-preset", "superfast", "-tune", "zerolatency", "-profile:v", "baseline", "-level:v", h264ReturnLevelFor(width, height),

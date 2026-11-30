@@ -61,16 +61,55 @@ type frame struct {
 //
 // 대상(플랫폼)마다 자기 egress를 가지므로 키로 구분해 여럿을 들 수 있다(#232).
 // 읽기는 프레임마다 일어나므로 스냅샷을 캐싱해 그 경로에 할당을 만들지 않는다.
+//
+// 시청 기기 인코더(#576)도 같은 지점에서 프레임을 받으므로 이 홀더가 함께 든다.
 type EgressFanout struct {
-	mu      sync.RWMutex
-	sinks   map[string]*RTMPEgress
-	current atomic.Pointer[[]*RTMPEgress]
+	mu             sync.RWMutex
+	sinks          map[string]*RTMPEgress
+	current        atomic.Pointer[[]*RTMPEgress]
+	viewers        map[string]*ViewerEncoder
+	currentViewers atomic.Pointer[[]*ViewerEncoder]
 }
 
 func NewEgressFanout() *EgressFanout {
-	fanout := &EgressFanout{sinks: make(map[string]*RTMPEgress)}
+	fanout := &EgressFanout{sinks: make(map[string]*RTMPEgress), viewers: make(map[string]*ViewerEncoder)}
 	fanout.publishLocked()
 	return fanout
+}
+
+// AddViewer는 시청 인코더를 설치한다. 같은 키가 이미 있으면 교체한다.
+func (f *EgressFanout) AddViewer(key string, viewer *ViewerEncoder) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.viewers[key] = viewer
+	f.publishLocked()
+}
+
+// RemoveViewerIf는 해당 키가 expected를 가리킬 때만 뗀다. 교체된 새 시청 인코더를
+// 이전 연결의 정리가 떼지 않게 한다.
+func (f *EgressFanout) RemoveViewerIf(key string, expected *ViewerEncoder) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.viewers[key] != expected {
+		return false
+	}
+	delete(f.viewers, key)
+	f.publishLocked()
+	return true
+}
+
+// Viewers는 현재 설치된 시청 인코더들이다. Sinks처럼 스냅샷을 그대로 돌려준다.
+func (f *EgressFanout) Viewers() []*ViewerEncoder {
+	if f == nil {
+		return nil
+	}
+	if snapshot := f.currentViewers.Load(); snapshot != nil {
+		return *snapshot
+	}
+	return nil
 }
 
 // Add는 한 대상의 egress를 설치한다. 같은 키가 이미 있으면 교체한다.
@@ -97,6 +136,7 @@ func (f *EgressFanout) RemoveAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	clear(f.sinks)
+	clear(f.viewers)
 	f.publishLocked()
 }
 
@@ -136,11 +176,16 @@ func (f *EgressFanout) publishLocked() {
 		snapshot = append(snapshot, f.sinks[key])
 	}
 	f.current.Store(&snapshot)
+	viewers := make([]*ViewerEncoder, 0, len(f.viewers))
+	for _, key := range sortedSinkKeys(f.viewers) {
+		viewers = append(viewers, f.viewers[key])
+	}
+	f.currentViewers.Store(&viewers)
 }
 
 // sortedSinkKeys는 대상 순서를 고정한다. map 순회 순서가 프레임마다 달라지면
 // 대상 간 전달 순서가 흔들려 시작 시점 차이(#234)를 재현할 수 없다.
-func sortedSinkKeys(sinks map[string]*RTMPEgress) []string {
+func sortedSinkKeys[T any](sinks map[string]T) []string {
 	keys := make([]string, 0, len(sinks))
 	for key := range sinks {
 		keys = append(keys, key)
@@ -522,6 +567,9 @@ func processImages(
 			}
 			for _, sink := range egress.Sinks() {
 				sink.Enqueue(item)
+			}
+			for _, viewer := range egress.Viewers() {
+				viewer.Enqueue(item)
 			}
 			if onProcessedFrame != nil {
 				onProcessedFrame()

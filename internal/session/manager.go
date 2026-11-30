@@ -236,6 +236,11 @@ type Session struct {
 	processedTrackID string
 	audioTrackID     string
 	audioPipe        *media.AudioPipe
+	// 시청 기기(#576): 시청 전용 토큰의 다이제스트(hasViewerToken이 false면 없음)와
+	// 연결된 시청 기기(세션당 하나).
+	viewerHash     [32]byte
+	hasViewerToken bool
+	viewer         *viewerConn
 	// egress 수명은 명시적 start~stop 구간이다(#83). 트랙 수명이 아니라(#84)
 	// 카메라 전환에도 살아남고, 파이프라인은 egressFanout을 통해서만 참조하므로
 	// 트랙 도착 이후에 시작해도 실행 중인 파이프라인에 꽂힌다.
@@ -2506,8 +2511,10 @@ func (s *Session) close(reason string, logger *slog.Logger) {
 		target.cancel()
 	}
 	s.egressFanout.RemoveAll()
+	viewer := s.detachViewerLocked()
 	s.cancel()
 	s.mu.Unlock()
+	viewer.close()
 	if err := s.PC.Close(); err != nil {
 		logger.Error("close PeerConnection failed", "session_id", s.ID, "reason", reason, "error", err)
 	}

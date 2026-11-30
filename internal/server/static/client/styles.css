@@ -122,6 +122,7 @@ h2 {
 .toolbar,
 .actions,
 .mosaic-config,
+.viewer-link,
 .broadcast-settings,
 .reference-face-panel,
 .video-panel,
@@ -195,6 +196,16 @@ h2 {
 .mosaic-config {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 12px;
+  align-items: end;
+  margin-top: 12px;
+  padding: 12px;
+}
+
+/* TV 시청 링크(#576). */
+.viewer-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   gap: 12px;
   align-items: end;
   margin-top: 12px;
@@ -785,7 +796,8 @@ dd {
 }
 
 @media (max-width: 760px) {
-  .mosaic-config {
+  .mosaic-config,
+  .viewer-link {
     grid-template-columns: 1fr;
   }
 

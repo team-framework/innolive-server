@@ -138,6 +138,11 @@ function bindElements() {
     "goLiveBtn",
     "pauseBroadcastBtn",
     "changeResolutionBtn",
+    "viewerLink",
+    "viewerLinkBtn",
+    "copyViewerLinkBtn",
+    "revokeViewerBtn",
+    "viewerLinkDetail",
     "resumeBroadcastBtn",
     "anonymizationToggleBtn",
     "screenBlurToggleBtn",
@@ -398,6 +403,9 @@ function bindEvents() {
   els.screenBlurToggleBtn.addEventListener("click", () => void togglePrivacy("screen-blur"));
   els.applyMosaicConfigBtn.addEventListener("click", () => void applyMosaicConfig());
   els.changeResolutionBtn.addEventListener("click", () => void changeBroadcastMode());
+  els.viewerLinkBtn.addEventListener("click", () => void createViewerLink());
+  els.copyViewerLinkBtn.addEventListener("click", () => void copyViewerLink());
+  els.revokeViewerBtn.addEventListener("click", () => void revokeViewer());
   els.youtubeApplyLiveBtn.addEventListener("click", () => void applyLiveSettings("youtube"));
   els.chzzkApplyLiveBtn.addEventListener("click", () => void applyLiveSettings("chzzk"));
   els.declineUpgradeBtn.addEventListener("click", () => void declineUpgradeOffer());
@@ -4614,6 +4622,10 @@ function stopPolling() {
 }
 
 function setCurrentSession(session) {
+  // 다른 세션으로 바뀌면 이전 세션의 TV 시청 링크를 지운다(#576).
+  if (state.session?.session_id !== session?.session_id) {
+    els.viewerLink.value = "";
+  }
   state.session = session;
   state.lastSessionJson = session;
   renderSessionDetails(session);
@@ -4670,6 +4682,7 @@ function updateCurrentSessionStream(stream) {
 }
 
 function clearCurrentSession() {
+  els.viewerLink.value = "";
   state.session = null;
   state.ownerToken = null;
   forgetSession();
@@ -4959,6 +4972,9 @@ function updateButtons() {
     button.textContent = `${label} ${state.session?.media?.[field] ? "끄기" : "켜기"}`;
   }
   els.applyMosaicConfigBtn.disabled = state.busy || !serverProcessing;
+  els.viewerLinkBtn.disabled = state.busy || !serverProcessing;
+  els.revokeViewerBtn.disabled = state.busy || !serverProcessing;
+  els.copyViewerLinkBtn.disabled = !els.viewerLink.value;
   els.mosaicConfigDetail.textContent = !state.session?.session_id
     ? "세션을 만든 뒤 적용할 수 있습니다."
     : !serverProcessing
@@ -5020,6 +5036,53 @@ async function runBusy(work) {
     state.busy = false;
     updateButtons();
   }
+}
+
+// TV 시청 링크(#576). 시청 토큰은 URL fragment(#)에 실어 서버 접근 로그·Referer에
+// 남지 않게 한다. 시청 페이지는 서버가 직접 제공하므로 같은 출처로 offer를 보낸다.
+function viewerWatchUrl(sessionId, viewerToken) {
+  const url = new URL("/client/watch.html", normalizeServerUrl(els.serverUrl.value));
+  url.hash = new URLSearchParams({ session: sessionId, token: viewerToken }).toString();
+  return url.href;
+}
+
+async function createViewerLink() {
+  const sessionId = state.session?.session_id;
+  if (!sessionId) {
+    return;
+  }
+  await runBusy(async () => {
+    const issued = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/viewer-token`, {
+      method: "POST",
+    });
+    els.viewerLink.value = viewerWatchUrl(sessionId, issued.viewer_token);
+    // 새 링크를 만들면 이전 링크는 더 붙지 못한다(이미 연결된 TV는 유지).
+    logEvent("ok", "TV 시청 링크를 만들었습니다. TV 브라우저에서 여세요.", { session_id: sessionId });
+  });
+}
+
+async function copyViewerLink() {
+  if (!els.viewerLink.value || !navigator.clipboard) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(els.viewerLink.value);
+    logEvent("ok", "TV 시청 링크를 복사했습니다.");
+  } catch (error) {
+    logError("TV 시청 링크 복사 실패", error);
+  }
+}
+
+async function revokeViewer() {
+  const sessionId = state.session?.session_id;
+  if (!sessionId) {
+    return;
+  }
+  await runBusy(async () => {
+    await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/viewer`, { method: "DELETE" });
+    els.viewerLink.value = "";
+    logEvent("ok", "TV 시청 링크를 끊었습니다.", { session_id: sessionId });
+  });
 }
 
 async function copySessionJson() {

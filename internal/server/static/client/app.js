@@ -21,6 +21,16 @@ const RECOVERY_STATUS_CHECK_INTERVAL_MS = 5000;
 // 허용하되 연결 검사를 위한 여유를 복구 창에 남긴다.
 const RECOVERY_ANSWER_TIMEOUT_MS = 35000;
 const RECOVERY_CONNECTION_RESERVE_MS = 5000;
+// 블러 전·후 녹화(#578). 분석용이라 원본 화질을 최대한 남기도록 비트레이트를
+// 높게 두고, 1초마다 조각을 받아 녹화 중 오류가 나도 앞부분은 남긴다.
+const RECORDING_VIDEO_BITS_PER_SECOND = 8_000_000;
+const RECORDING_TIMESLICE_MS = 1000;
+const RECORDING_MIME_TYPES = [
+  "video/mp4;codecs=avc1",
+  "video/webm;codecs=vp9",
+  "video/webm;codecs=vp8",
+  "video/webm",
+];
 
 const els = {};
 const state = {
@@ -96,6 +106,8 @@ const state = {
   youtubeCategoryIds: [],
   // 마지막으로 알린 송출 방식 전환(status·시작 시각). 폴링마다 같은 알림을 반복하지 않는다.
   lastSwitchNotice: "",
+  // 진행 중인 블러 전·후 녹화(#578). 없으면 null.
+  recording: null,
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -143,6 +155,10 @@ function bindElements() {
     "copyViewerLinkBtn",
     "revokeViewerBtn",
     "viewerLinkDetail",
+    "recordingState",
+    "startRecordingBtn",
+    "stopRecordingBtn",
+    "recordingDetail",
     "resumeBroadcastBtn",
     "anonymizationToggleBtn",
     "screenBlurToggleBtn",
@@ -366,6 +382,13 @@ function bindEvents() {
   // 새로고침·탭 닫기면 세션을 지운다. 그대로 두면 서버가 망 복구를 기다리며 약
   // 50초 세션을 쥐고 있어 다시 시작할 때 409가 난다.
   window.addEventListener("pagehide", () => closeSessionOnPageHide());
+  // 녹화 조각은 메모리에만 있어 새로고침하면 사라진다. 녹화 중에는 떠나기 전에 묻는다.
+  window.addEventListener("beforeunload", (event) => {
+    if (state.recording) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
   for (const provider of PLATFORMS) {
     platformToggle(provider).addEventListener("change", () => {
       applyPlatformSelection();
@@ -406,6 +429,8 @@ function bindEvents() {
   els.viewerLinkBtn.addEventListener("click", () => void createViewerLink());
   els.copyViewerLinkBtn.addEventListener("click", () => void copyViewerLink());
   els.revokeViewerBtn.addEventListener("click", () => void revokeViewer());
+  els.startRecordingBtn.addEventListener("click", () => startRecording());
+  els.stopRecordingBtn.addEventListener("click", () => void stopRecording());
   els.youtubeApplyLiveBtn.addEventListener("click", () => void applyLiveSettings("youtube"));
   els.chzzkApplyLiveBtn.addEventListener("click", () => void applyLiveSettings("chzzk"));
   els.declineUpgradeBtn.addEventListener("click", () => void declineUpgradeOffer());
@@ -4584,6 +4609,10 @@ async function cleanupConnection({ keepSession, expectedSessionId = null }) {
 }
 
 function stopLocalStream() {
+  // 연결을 끊어도 그때까지 녹화한 영상은 저장한다(#578).
+  if (state.recording) {
+    void stopRecording();
+  }
   if (!state.localStream) {
     updateLocalTrackState();
     return;
@@ -4628,6 +4657,7 @@ function setCurrentSession(session) {
   }
   state.session = session;
   state.lastSessionJson = session;
+  recordMediaChange(session);
   renderSessionDetails(session);
   renderTargets(session);
   renderSwitchStatus(session);
@@ -4786,12 +4816,14 @@ function updateLocalTrackState() {
   els.localTrackState.textContent = state.localStream
     ? describeStream(state.localStream).summary
     : "no track";
+  updateRecordingControls();
 }
 
 function updateRemoteTrackState() {
   els.remoteTrackState.textContent = state.remoteStream.getTracks().length
     ? describeStream(state.remoteStream).summary
     : "waiting";
+  updateRecordingControls();
 }
 
 function describeStream(stream) {
@@ -4975,6 +5007,7 @@ function updateButtons() {
   els.viewerLinkBtn.disabled = state.busy || !serverProcessing;
   els.revokeViewerBtn.disabled = state.busy || !serverProcessing;
   els.copyViewerLinkBtn.disabled = !els.viewerLink.value;
+  updateRecordingControls();
   els.mosaicConfigDetail.textContent = !state.session?.session_id
     ? "세션을 만든 뒤 적용할 수 있습니다."
     : !serverProcessing
@@ -5159,4 +5192,222 @@ function compactPayload(payload) {
     result[key] = value;
   }
   return result;
+}
+
+// 블러 전·후 녹화(#578). 원본 카메라(블러 전)와 서버 처리 영상(블러 후)을 같은
+// 시점에 녹화하고, 종료하면 두 영상과 분석용 메타데이터를 내려받는다. 처리 영상은
+// WebRTC로 받은 화면 그대로라 TV·플랫폼 시청자가 본 화질과 같다.
+function recordingSupported() {
+  return typeof globalThis.MediaRecorder === "function";
+}
+
+function pickRecordingMimeType() {
+  if (typeof MediaRecorder.isTypeSupported !== "function") {
+    return "";
+  }
+  return RECORDING_MIME_TYPES.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) || "";
+}
+
+function recordingExtension(mimeType) {
+  return String(mimeType).startsWith("video/mp4") ? "mp4" : "webm";
+}
+
+function liveVideoTrack(stream) {
+  const tracks = stream?.getVideoTracks?.() ?? stream?.getTracks?.() ?? [];
+  return tracks.find((track) => track.kind === "video" && track.readyState === "live") || null;
+}
+
+function createRecordingPart(kind, track, mimeType) {
+  const options = { videoBitsPerSecond: RECORDING_VIDEO_BITS_PER_SECOND };
+  if (mimeType) {
+    options.mimeType = mimeType;
+  }
+  const recorder = new MediaRecorder(new MediaStream([track]), options);
+  const part = {
+    kind,
+    recorder,
+    chunks: [],
+    settings: track.getSettings?.() || {},
+  };
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data?.size) {
+      part.chunks.push(event.data);
+    }
+  });
+  recorder.addEventListener("error", (event) => {
+    logError(`${kind} 녹화 중 오류가 났습니다`, event.error || event);
+  });
+  // 트랙이 끝나면 브라우저가 녹화를 먼저 멈춘다. 그때도 종료 시 기다릴 수 있게
+  // stop 이벤트를 미리 묶어 둔다.
+  part.done = new Promise((resolve) => {
+    recorder.addEventListener("stop", resolve, { once: true });
+  });
+  return part;
+}
+
+function startRecording() {
+  if (state.recording) {
+    return false;
+  }
+  if (!recordingSupported()) {
+    logEvent("error", "이 브라우저는 MediaRecorder를 지원하지 않아 녹화할 수 없습니다");
+    updateRecordingControls();
+    return false;
+  }
+  const tracks = [
+    ["original", liveVideoTrack(state.localStream)],
+    ["processed", liveVideoTrack(state.remoteStream)],
+  ];
+  if (tracks.some(([, track]) => !track)) {
+    logEvent("error", "원본 카메라와 서버 처리 영상이 모두 들어온 뒤 녹화할 수 있습니다");
+    updateRecordingControls();
+    return false;
+  }
+
+  const mimeType = pickRecordingMimeType();
+  const parts = [];
+  try {
+    for (const [kind, track] of tracks) {
+      parts.push(createRecordingPart(kind, track, mimeType));
+    }
+    // 두 녹화를 같은 틱에 시작해 시간축을 맞춘다.
+    for (const part of parts) {
+      part.recorder.start(RECORDING_TIMESLICE_MS);
+    }
+  } catch (error) {
+    for (const part of parts) {
+      if (part.recorder.state !== "inactive") {
+        part.recorder.stop();
+      }
+    }
+    logError("녹화를 시작하지 못했습니다", error);
+    updateRecordingControls();
+    return false;
+  }
+
+  const startedAt = new Date();
+  state.recording = {
+    sessionId: state.session?.session_id || null,
+    aiProcessing: state.session?.ai_processing || null,
+    mimeType,
+    startedAt,
+    parts,
+    // 녹화 중 블러 설정이 바뀐 시점. 세션 폴링으로 받은 media가 달라질 때 쌓는다.
+    mediaTimeline: [{ offset_ms: 0, media: state.session?.media ?? null }],
+    timer: window.setInterval(updateRecordingControls, 1000),
+  };
+  logEvent("ok", "블러 전·후 녹화를 시작했습니다", {
+    session_id: state.recording.sessionId,
+    mime_type: mimeType || "browser default",
+  });
+  updateRecordingControls();
+  return true;
+}
+
+function recordMediaChange(session) {
+  const recording = state.recording;
+  if (!recording || !session || session.session_id !== recording.sessionId) {
+    return;
+  }
+  const media = session.media ?? null;
+  const last = recording.mediaTimeline.at(-1);
+  if (JSON.stringify(last.media) === JSON.stringify(media)) {
+    return;
+  }
+  recording.mediaTimeline.push({ offset_ms: Date.now() - recording.startedAt.getTime(), media });
+}
+
+async function stopRecording() {
+  const recording = state.recording;
+  if (!recording) {
+    return [];
+  }
+  state.recording = null;
+  window.clearInterval(recording.timer);
+  const stoppedAt = new Date();
+  for (const part of recording.parts) {
+    if (part.recorder.state !== "inactive") {
+      part.recorder.stop();
+    }
+  }
+  updateRecordingControls();
+  await Promise.all(recording.parts.map((part) => part.done));
+
+  const base = recordingFileBase(recording);
+  const files = recording.parts.map((part) => {
+    const mimeType = part.recorder.mimeType || recording.mimeType || "video/webm";
+    const blob = new Blob(part.chunks, { type: mimeType });
+    const file = `${base}-${part.kind}.${recordingExtension(mimeType)}`;
+    downloadBlob(blob, file);
+    return {
+      kind: part.kind,
+      file,
+      mime_type: mimeType,
+      bytes: blob.size,
+      width: part.settings.width ?? null,
+      height: part.settings.height ?? null,
+      frame_rate: part.settings.frameRate ?? null,
+    };
+  });
+  const metadata = {
+    session_id: recording.sessionId,
+    server_url: els.serverUrl?.value || null,
+    ai_processing: recording.aiProcessing,
+    started_at: recording.startedAt.toISOString(),
+    stopped_at: stoppedAt.toISOString(),
+    duration_ms: stoppedAt.getTime() - recording.startedAt.getTime(),
+    files,
+    media_timeline: recording.mediaTimeline,
+  };
+  const metadataFile = `${base}-meta.json`;
+  downloadBlob(new Blob([JSON.stringify(metadata, null, 2)], { type: "application/json" }), metadataFile);
+  logEvent("ok", "녹화 파일을 저장했습니다", { files: [...files.map((item) => item.file), metadataFile] });
+  return [...files.map((item) => item.file), metadataFile];
+}
+
+function recordingFileBase(recording) {
+  // 파일 이름은 시연 시각과 맞춰 보기 쉽게 이 기기의 현지 시각을 쓴다. 정확한
+  // UTC 시각은 메타데이터의 started_at에 남는다.
+  const at = recording.startedAt;
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}-${pad(at.getMinutes())}-${pad(at.getSeconds())}`;
+  return `innolive-${recording.sessionId || "no-session"}-${stamp}`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // 다운로드가 시작될 시간을 둔 뒤 메모리를 돌려준다.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function formatRecordingElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function updateRecordingControls() {
+  if (!els.startRecordingBtn) {
+    return;
+  }
+  const recording = state.recording;
+  const supported = recordingSupported();
+  const ready = Boolean(liveVideoTrack(state.localStream) && liveVideoTrack(state.remoteStream));
+  els.startRecordingBtn.disabled = Boolean(recording) || !supported || !ready;
+  els.stopRecordingBtn.disabled = !recording;
+  els.recordingState.dataset.state = recording ? "recording" : "idle";
+  els.recordingState.textContent = recording
+    ? `녹화 중 ${formatRecordingElapsed(Date.now() - recording.startedAt.getTime())}`
+    : "녹화 대기";
+  if (!supported) {
+    els.recordingDetail.textContent = "이 브라우저는 MediaRecorder를 지원하지 않아 녹화할 수 없습니다.";
+  }
 }

@@ -2243,7 +2243,7 @@ test("녹화 종료는 원본·처리 영상과 메타데이터 파일을 내려
   assert.match(files[0], /^innolive-session-1-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-original\.webm$/);
   assert.match(files[1], /-processed\.webm$/);
   assert.match(files[2], /-meta\.json$/);
-  assert.deepEqual(harness.downloads.map((item) => item.name), files);
+  assert.deepEqual(harness.downloads.map((item) => item.name), [...files]);
 
   const original = harness.blobs.get(harness.downloads[0].href);
   assert.equal(await original.text(), "camera-data");

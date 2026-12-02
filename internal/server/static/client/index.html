@@ -153,6 +153,14 @@
         <span id="viewerLinkDetail" class="mosaic-config-detail">서버 처리 세션에서 만들 수 있습니다. TV 1대가 송출 대상 하나로 자리를 씁니다.</span>
       </section>
 
+      <!-- 블러 전·후 녹화(#578). 원본 카메라와 서버 처리 영상을 이 브라우저에서 함께 녹화해 내려받는다. -->
+      <section class="recording-controls" aria-label="블러 전·후 녹화">
+        <span id="recordingState" class="recording-state">녹화 대기</span>
+        <button id="startRecordingBtn" class="button button-primary" type="button" disabled>녹화 시작</button>
+        <button id="stopRecordingBtn" class="button button-danger" type="button" disabled>녹화 종료·저장</button>
+        <span id="recordingDetail" class="mosaic-config-detail">원본 카메라와 서버 처리 영상이 모두 들어오면 녹화할 수 있습니다. 종료하면 원본·처리 영상과 메타데이터 파일을 내려받습니다.</span>
+      </section>
+
       <section class="broadcast-status" aria-labelledby="broadcastStatusTitle" aria-live="polite">
         <div class="broadcast-status-copy">
           <p class="eyebrow">Broadcasting</p>

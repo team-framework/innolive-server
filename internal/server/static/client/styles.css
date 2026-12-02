@@ -123,6 +123,7 @@ h2 {
 .actions,
 .mosaic-config,
 .viewer-link,
+.recording-controls,
 .broadcast-settings,
 .reference-face-panel,
 .video-panel,
@@ -210,6 +211,24 @@ h2 {
   align-items: end;
   margin-top: 12px;
   padding: 12px;
+}
+
+/* 블러 전·후 녹화(#578). */
+.recording-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+  padding: 12px;
+}
+
+.recording-state {
+  font-weight: 600;
+}
+
+.recording-state[data-state="recording"] {
+  color: var(--danger);
 }
 
 .mosaic-config-detail {
@@ -797,7 +816,8 @@ dd {
 
 @media (max-width: 760px) {
   .mosaic-config,
-  .viewer-link {
+  .viewer-link,
+  .recording-controls {
     grid-template-columns: 1fr;
   }
 

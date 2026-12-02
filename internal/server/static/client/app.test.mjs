@@ -130,6 +130,10 @@ const buttonKeys = [
   "copyViewerLinkBtn",
   "revokeViewerBtn",
   "viewerLinkDetail",
+  "recordingState",
+  "startRecordingBtn",
+  "stopRecordingBtn",
+  "recordingDetail",
 ];
 const sessionDetailKeys = [
   "sessionJson",
@@ -154,8 +158,12 @@ const sessionDetailKeys = [
 ];
 
 class FakeMediaStream {
-  constructor() {
-    this.tracks = [];
+  constructor(tracks = []) {
+    this.tracks = [...tracks];
+  }
+
+  addTrack(track) {
+    this.tracks.push(track);
   }
 
   getTracks() {
@@ -199,7 +207,7 @@ function createElement() {
   };
 }
 
-async function loadApp({ fetchImpl, navigator } = {}) {
+async function loadApp({ fetchImpl, navigator, extraContext = {} } = {}) {
   const scheduledTimers = [];
   const cleared = [];
   let fetchCalls = 0;
@@ -226,6 +234,7 @@ async function loadApp({ fetchImpl, navigator } = {}) {
     MediaStream: FakeMediaStream,
     navigator,
     WebSocket: { OPEN: 1 },
+    ...extraContext,
     window: {
       clearInterval() {},
       clearTimeout(id) {
@@ -244,7 +253,7 @@ async function loadApp({ fetchImpl, navigator } = {}) {
 
   const source = await readFile(appPath, "utf8");
   vm.runInNewContext(
-    `${source}\nglobalThis.__appTestHooks = { state, els, renderTargets, controlTarget, applyPlatformSelection, selectedPlatforms, prepareBroadcast, refreshPlan, modeAvailability, loadYoutubeCategories, setYoutubeCategory, renderSwitchStatus, pauseBroadcast, togglePrivacy, applyMosaicConfig, broadcastControlTargets, addRemoteCandidate, flushRemoteCandidateQueue, queueOrSendCandidate, rememberLocalCandidateGeneration, refreshCurrentSession, runNetworkRecoveryAttempt, startNetworkRecoveryStatusObserver, stopBroadcast, changeBroadcastMode, updateButtons, completeChzzkConnect, saveBroadcastSettings, searchChzzkCategories, applyChzzkCategorySelection, createSession, buildVideoConstraints, syncCaptureResolution, renderUpgradeOffer, acceptUpgradeOffer, confirmUpgradeOption, declineUpgradeOffer, applyLiveSettings, closeSessionOnPageHide, disconnectYoutube, disconnectChzzk, refreshStreamingAccounts, prepareTargetWithConfirm, renderSessionNotices, renderBroadcastWarnings, signIn, showView, renderAdminSessions, closeAdminSession, devRequest, handleDevSocialLogin, maskDevTokens, selectDevFeature, renderDevAccountTree, devSignUp, devRefreshToken, devLogout, devWithdraw, devCheckV1Routes, devPasswordResetStart, devPasswordResetVerify, ensureLocalMedia, renderReferenceFaceStatus, reregisterReferenceFace, createViewerLink, revokeViewer };`,
+    `${source}\nglobalThis.__appTestHooks = { state, els, renderTargets, controlTarget, applyPlatformSelection, selectedPlatforms, prepareBroadcast, refreshPlan, modeAvailability, loadYoutubeCategories, setYoutubeCategory, renderSwitchStatus, pauseBroadcast, togglePrivacy, applyMosaicConfig, broadcastControlTargets, addRemoteCandidate, flushRemoteCandidateQueue, queueOrSendCandidate, rememberLocalCandidateGeneration, refreshCurrentSession, runNetworkRecoveryAttempt, startNetworkRecoveryStatusObserver, stopBroadcast, changeBroadcastMode, updateButtons, completeChzzkConnect, saveBroadcastSettings, searchChzzkCategories, applyChzzkCategorySelection, createSession, buildVideoConstraints, syncCaptureResolution, renderUpgradeOffer, acceptUpgradeOffer, confirmUpgradeOption, declineUpgradeOffer, applyLiveSettings, closeSessionOnPageHide, disconnectYoutube, disconnectChzzk, refreshStreamingAccounts, prepareTargetWithConfirm, renderSessionNotices, renderBroadcastWarnings, signIn, showView, renderAdminSessions, closeAdminSession, devRequest, handleDevSocialLogin, maskDevTokens, selectDevFeature, renderDevAccountTree, devSignUp, devRefreshToken, devLogout, devWithdraw, devCheckV1Routes, devPasswordResetStart, devPasswordResetVerify, ensureLocalMedia, renderReferenceFaceStatus, reregisterReferenceFace, createViewerLink, revokeViewer, startRecording, stopRecording, updateRecordingControls, stopLocalStream, recordMediaChange };`,
     context,
     { filename: appPath },
   );
@@ -2098,4 +2107,177 @@ test("시청 페이지는 fragment에서 세션·토큰을 읽고 403은 다시 
   assert.equal(watchRetryPolicy(404).retry, true);
   assert.equal(watchRetryPolicy(503).retry, true);
   assert.equal(watchRetryPolicy(500).retry, true);
+});
+
+// 블러 전·후 녹화(#578) 테스트 도구. MediaRecorder·다운로드를 흉내 내 녹화한
+// 조각과 내려받은 파일을 확인한다.
+function createRecordingHarness() {
+  const recorders = [];
+  const downloads = [];
+  class FakeMediaRecorder {
+    static isTypeSupported(mimeType) {
+      return mimeType.startsWith("video/webm");
+    }
+
+    constructor(stream, options) {
+      this.stream = stream;
+      this.options = options;
+      this.mimeType = options.mimeType || "";
+      this.state = "inactive";
+      this.listeners = {};
+      recorders.push(this);
+    }
+
+    addEventListener(type, handler) {
+      (this.listeners[type] ||= []).push(handler);
+    }
+
+    emit(type, event = {}) {
+      for (const handler of this.listeners[type] || []) {
+        handler(event);
+      }
+    }
+
+    start(timeslice) {
+      this.timeslice = timeslice;
+      this.state = "recording";
+    }
+
+    stop() {
+      this.state = "inactive";
+      this.emit("dataavailable", { data: new Blob([`${this.stream.tracks[0].id}-data`]) });
+      this.emit("stop");
+    }
+  }
+  const document = {
+    addEventListener() {},
+    body: {
+      append(link) {
+        link.parent = this;
+      },
+    },
+    createElement(tag) {
+      const element = createElement();
+      if (tag === "a") {
+        element.click = () => downloads.push({ name: element.download, href: element.href });
+        element.remove = () => {};
+      }
+      return element;
+    },
+  };
+  const blobs = new Map();
+  const url = Object.assign(Object.create(URL), {
+    createObjectURL(blob) {
+      const href = `blob:test/${blobs.size}`;
+      blobs.set(href, blob);
+      return href;
+    },
+    revokeObjectURL() {},
+  });
+  return {
+    recorders,
+    downloads,
+    blobs,
+    extraContext: { MediaRecorder: FakeMediaRecorder, Blob, document, URL: url },
+  };
+}
+
+function fakeVideoTrack(id, settings = { width: 1280, height: 720, frameRate: 30 }) {
+  return {
+    id,
+    kind: "video",
+    readyState: "live",
+    getSettings: () => settings,
+    stop() {
+      this.readyState = "ended";
+    },
+  };
+}
+
+test("녹화는 원본·처리 영상이 모두 있어야 시작 버튼이 열린다", async () => {
+  const harness = createRecordingHarness();
+  const app = await loadApp({ extraContext: harness.extraContext });
+  app.state.localStream = new app.state.remoteStream.constructor([fakeVideoTrack("camera")]);
+
+  app.updateRecordingControls();
+  assert.equal(app.els.startRecordingBtn.disabled, true);
+  assert.equal(app.startRecording(), false);
+  assert.equal(harness.recorders.length, 0);
+
+  app.state.remoteStream.addTrack(fakeVideoTrack("processed"));
+  app.updateRecordingControls();
+  assert.equal(app.els.startRecordingBtn.disabled, false);
+  assert.equal(app.els.stopRecordingBtn.disabled, true);
+});
+
+test("녹화 종료는 원본·처리 영상과 메타데이터 파일을 내려받는다", async () => {
+  const harness = createRecordingHarness();
+  const app = await loadApp({ extraContext: harness.extraContext });
+  app.state.session = {
+    session_id: "session-1",
+    ai_processing: "server",
+    media: { anonymization_enabled: true },
+  };
+  app.state.localStream = new app.state.remoteStream.constructor([fakeVideoTrack("camera")]);
+  app.state.remoteStream.addTrack(fakeVideoTrack("processed"));
+
+  assert.equal(app.startRecording(), true);
+  assert.equal(harness.recorders.length, 2);
+  // 두 녹화가 각각 한 트랙만 받고, 지원하는 형식으로 같은 시점에 시작한다.
+  assert.deepEqual(
+    harness.recorders.map((recorder) => [recorder.stream.tracks[0].id, recorder.state, recorder.mimeType]),
+    [
+      ["camera", "recording", "video/webm;codecs=vp9"],
+      ["processed", "recording", "video/webm;codecs=vp9"],
+    ],
+  );
+  assert.equal(app.els.startRecordingBtn.disabled, true);
+  assert.equal(app.els.stopRecordingBtn.disabled, false);
+  assert.equal(app.els.recordingState.dataset.state, "recording");
+
+  // 녹화 중 블러 설정이 바뀌면 메타데이터 타임라인에 남긴다.
+  app.recordMediaChange({ ...app.state.session, media: { anonymization_enabled: false } });
+
+  const files = await app.stopRecording();
+  assert.equal(files.length, 3);
+  assert.match(files[0], /^innolive-session-1-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-original\.webm$/);
+  assert.match(files[1], /-processed\.webm$/);
+  assert.match(files[2], /-meta\.json$/);
+  assert.deepEqual(harness.downloads.map((item) => item.name), [...files]);
+
+  const original = harness.blobs.get(harness.downloads[0].href);
+  assert.equal(await original.text(), "camera-data");
+  const metadata = JSON.parse(await harness.blobs.get(harness.downloads[2].href).text());
+  assert.equal(metadata.session_id, "session-1");
+  assert.equal(metadata.ai_processing, "server");
+  assert.deepEqual(
+    metadata.files.map((item) => [item.kind, item.width, item.height, item.frame_rate]),
+    [
+      ["original", 1280, 720, 30],
+      ["processed", 1280, 720, 30],
+    ],
+  );
+  assert.deepEqual(
+    metadata.media_timeline.map((item) => item.media.anonymization_enabled),
+    [true, false],
+  );
+  assert.equal(app.state.recording, null);
+  assert.equal(app.els.stopRecordingBtn.disabled, true);
+});
+
+test("연결을 끊으면 진행 중인 녹화를 저장한다", async () => {
+  const harness = createRecordingHarness();
+  const app = await loadApp({ extraContext: harness.extraContext });
+  app.state.localStream = new app.state.remoteStream.constructor([fakeVideoTrack("camera")]);
+  app.state.remoteStream.addTrack(fakeVideoTrack("processed"));
+  assert.equal(app.startRecording(), true);
+
+  app.stopLocalStream();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(app.state.recording, null);
+  assert.deepEqual(
+    harness.downloads.map((item) => item.name.replace(/^.*-(\w+\.\w+)$/, "$1")),
+    ["original.webm", "processed.webm", "meta.json"],
+  );
 });
